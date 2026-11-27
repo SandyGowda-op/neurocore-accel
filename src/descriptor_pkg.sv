@@ -230,6 +230,9 @@ localparam int FLAG_TRANSPOSE_B   = 3;
 //            and dense and 2:4 tiles of the same output can be mixed.
 localparam int FLAG_ACCUMULATE    = 4;
 
+// flags[5] : ReLU on the stored result: dst = max(value, 0), applied at
+//            write-back after accumulation (implies write-back). FMAC_READ
+//            still returns the raw product. For a K-split layer: last tile only.
 localparam int FLAG_RELU_ENABLE = 5;
 
 // flags[6] : Write the 8x8 result back to memory at dst_addr when the job

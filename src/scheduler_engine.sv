@@ -375,15 +375,24 @@ assign wb_addr   = descriptor_reg.dst_addr
 // FLAG_ACCUMULATE: dst += C (read old dst word, add, write back in the same
 // cycle). The read port is the CPU's; the CPU is stalled while a job runs, so
 // the write-back can borrow it. Sums wrap at 32 bits.
-assign wb_needed       = descriptor_reg.flags[FLAG_WRITEBACK] || descriptor_reg.flags[FLAG_ACCUMULATE];
+assign wb_needed       = descriptor_reg.flags[FLAG_WRITEBACK] || descriptor_reg.flags[FLAG_ACCUMULATE]
+                       || descriptor_reg.flags[FLAG_RELU_ENABLE];
 assign shm_rd_addr_int = wb_active ? wb_addr : shm_cpu_rd_addr;
 assign shm_cpu_rd_data = shm_rd_data_int;
+logic [31:0] wb_sum;
 `ifdef NO_ACCUMULATE
 // negative control: accumulate behaves like plain write-back
-assign wb_data   = result_read_data[31:0];
+assign wb_sum    = result_read_data[31:0];
 `else
-assign wb_data   = descriptor_reg.flags[FLAG_ACCUMULATE] ? (shm_rd_data_int + result_read_data[31:0])
+assign wb_sum    = descriptor_reg.flags[FLAG_ACCUMULATE] ? (shm_rd_data_int + result_read_data[31:0])
                                                          : result_read_data[31:0];
+`endif
+// FLAG_RELU_ENABLE: clamp the stored value (after accumulation) at 0.
+// For a K-split layer, set it on the last tile only.
+`ifdef NO_RELU
+assign wb_data   = wb_sum;
+`else
+assign wb_data   = (descriptor_reg.flags[FLAG_RELU_ENABLE] && wb_sum[31]) ? 32'd0 : wb_sum;
 `endif
 
 `ifdef NO_WRITEBACK

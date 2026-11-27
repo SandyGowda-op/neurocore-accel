@@ -49,14 +49,14 @@ that window while a job runs, and tests that there.
 | 4 | rows[31:16], cols[15:0] |
 | 5 | k[31:16], strideA[15:0] |
 | 6 | strideB[31:16], strideC[15:0] |
-| 7 | bytes_per_element[15:8], flags[7:0] (bit 0 = sparse, bit 4 = accumulate: dst += A×B, bit 6 = write result back to dst) |
+| 7 | bytes_per_element[15:8], flags[7:0] (bit 0 = sparse, bit 4 = accumulate: dst += A×B, bit 5 = ReLU on the stored result, bit 6 = write result back to dst) |
 
 2:4 metadata: one 3-bit code per group of four A values, naming which two
 positions are kept (6 codes for the 6 possible pairs).
 
 ## Results
 
-`sh scripts/run_all.sh`, clean checkout; passes on Icarus Verilog 12.0 and 14.0 (devel). All 18 pass in
+`sh scripts/run_all.sh`, clean checkout; passes on Icarus Verilog 12.0 and 14.0 (devel). All 20 pass in
 about 5 s:
 
 | Testbench | What it checks |
@@ -71,6 +71,7 @@ about 5 s:
 | `accelerator_top_tb` | sparse and dense jobs end to end; the **same** A×B through both paths must agree with each other and a golden model (shipped data and a random case) |
 | `writeback_tb` (5 seeds + negative control) | `FLAG_WRITEBACK`: result written to `dst_addr`, then consumed by the next descriptor as its B operand (layer chaining), dense and sparse |
 | `accumulate_tb` (5 seeds + negative control) | `FLAG_ACCUMULATE`: an 8×32 × 32×8 product as 4 K-tiles (dense, 2:4, dense, 2:4) adding into one `dst` with a random 32-bit bias; running sum checked after every tile; no extra cycles over write-back (674 vs 674) |
+| `relu_tb` (5 seeds + negative control) | `FLAG_RELU_ENABLE`: `dst = max(C, 0)` for dense and 2:4 jobs; a bias + 4-tile layer with ReLU on the last tile only (no early clamp); `FMAC_READ` stays raw; no extra cycles |
 | `multijob_tb` (×2) | 32 and 64 different descriptors, each addressing a different memory window |
 
 Measured one-tile performance (from `accelerator_top_tb`):

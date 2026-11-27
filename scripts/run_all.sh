@@ -54,6 +54,16 @@ check "accumulate_tb (5 seeds, dense + sparse tiles)" "$([ "$n" = 5 ] && echo PA
 DEFS="-DNO_ACCUMULATE" sh scripts/run_tb.sh accumulate_tb >/dev/null 2>&1
 r=$(grep -q "ACCUMULATE: PASS" results/accumulate_tb.log && echo FAIL || echo PASS)
 check "  neg. control -DNO_ACCUMULATE fails (as it should)" "$r"
+# fused ReLU at write-back (FLAG_RELU_ENABLE), and its negative control
+n=0
+for sd in 1 2 3 4 5; do
+  sh scripts/run_tb.sh relu_tb +SEED=$sd >/dev/null 2>&1
+  grep -q "RELU: PASS" results/relu_tb.log && n=$((n+1))
+done
+check "relu_tb (5 seeds, single jobs + 4-tile layer)" "$([ "$n" = 5 ] && echo PASS || echo FAIL)"
+DEFS="-DNO_RELU" sh scripts/run_tb.sh relu_tb >/dev/null 2>&1
+r=$(grep -q "RELU: PASS" results/relu_tb.log && echo FAIL || echo PASS)
+check "  neg. control -DNO_RELU fails (as it should)" "$r"
 
 printf -- '----\npassed: %s   failed: %s   (%ss)\n' $ok $bad $(( $(date +%s) - t0 )) | tee -a "$OUT"
 [ "$bad" = 0 ]
