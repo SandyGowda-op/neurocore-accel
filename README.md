@@ -49,14 +49,14 @@ that window while a job runs, and tests that there.
 | 4 | rows[31:16], cols[15:0] |
 | 5 | k[31:16], strideA[15:0] |
 | 6 | strideB[31:16], strideC[15:0] |
-| 7 | bytes_per_element[15:8], flags[7:0] (bit 0 = sparse, bit 6 = write result back to dst) |
+| 7 | bytes_per_element[15:8], flags[7:0] (bit 0 = sparse, bit 4 = accumulate: dst += A×B, bit 6 = write result back to dst) |
 
 2:4 metadata: one 3-bit code per group of four A values, naming which two
 positions are kept (6 codes for the 6 possible pairs).
 
 ## Results
 
-`sh scripts/run_all.sh`, clean checkout; passes on Icarus Verilog 12.0 and 14.0 (devel). All 16 pass in
+`sh scripts/run_all.sh`, clean checkout; passes on Icarus Verilog 12.0 and 14.0 (devel). All 18 pass in
 about 5 s:
 
 | Testbench | What it checks |
@@ -70,6 +70,7 @@ about 5 s:
 | `sparse_compute_controller_tb`, `sparse_datapath_wrapper_tb` | sparse compute path |
 | `accelerator_top_tb` | sparse and dense jobs end to end; the **same** A×B through both paths must agree with each other and a golden model (shipped data and a random case) |
 | `writeback_tb` (5 seeds + negative control) | `FLAG_WRITEBACK`: result written to `dst_addr`, then consumed by the next descriptor as its B operand (layer chaining), dense and sparse |
+| `accumulate_tb` (5 seeds + negative control) | `FLAG_ACCUMULATE`: an 8×32 × 32×8 product as 4 K-tiles (dense, 2:4, dense, 2:4) adding into one `dst` with a random 32-bit bias; running sum checked after every tile; no extra cycles over write-back (674 vs 674) |
 | `multijob_tb` (×2) | 32 and 64 different descriptors, each addressing a different memory window |
 
 Measured one-tile performance (from `accelerator_top_tb`):
@@ -87,7 +88,8 @@ so they are kept out of the regression (see `STALE.md`).
 
 ## Known limits
 
-- One 8×8 tile per descriptor; no K-tile accumulation.
+- One 8×8 tile per descriptor; larger K runs as several descriptors with
+  `FLAG_ACCUMULATE` (sums in memory, 32-bit, wrap).
 - Write-back (flags bit 6) stores the low 32 bits of each result into the
   shared data memory; it costs 63 cycles per job.
 - `main_memory_model.sv` (the shared data memory) is a behavioural simulation

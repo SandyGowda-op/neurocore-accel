@@ -225,6 +225,9 @@ localparam int FLAG_TRANSPOSE_A   = 2;
 
 localparam int FLAG_TRANSPOSE_B   = 3;
 
+// flags[4] : Accumulate into memory: dst += A x B (read-add-write at write-back,
+//            low 32 bits, wraps). Implies write-back. Lets K be split into tiles,
+//            and dense and 2:4 tiles of the same output can be mixed.
 localparam int FLAG_ACCUMULATE    = 4;
 
 localparam int FLAG_RELU_ENABLE = 5;

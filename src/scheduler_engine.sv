@@ -183,6 +183,9 @@ logic [31:0] wb_addr;
 logic [31:0] wb_data;
 logic        dense_wb_en;
 logic        sparse_wb_en;
+logic        wb_needed;         // FLAG_WRITEBACK or FLAG_ACCUMULATE
+logic [31:0] shm_rd_addr_int;   // shared-memory word read port: CPU, or write-back during RMW
+logic [31:0] shm_rd_data_int;
 
 //----------------------------------------------------------
 // Shared accelerator memory: ONE memory for both subsystems (they never run
@@ -312,8 +315,8 @@ main_memory_model #(
     .mem_wr_en     (shm_wr_en),
     .mem_wr_addr   (shm_wr_addr),
     .mem_wr_data   (shm_wr_data),
-    .cpu_rd_addr   (shm_cpu_rd_addr),
-    .cpu_rd_data   (shm_cpu_rd_data)
+    .cpu_rd_addr   (shm_rd_addr_int),
+    .cpu_rd_data   (shm_rd_data_int)
 );
 
 assign sparse_busy = ~sparse_done;
@@ -369,7 +372,19 @@ assign wb_active = (current_state == SCHED_WRITEBACK);
 assign wb_addr   = descriptor_reg.dst_addr
                  + ({29'd0, result_read_row} * descriptor_reg.strideC)
                  + ({29'd0, result_read_col} * {24'd0, descriptor_reg.bytes_per_element});
+// FLAG_ACCUMULATE: dst += C (read old dst word, add, write back in the same
+// cycle). The read port is the CPU's; the CPU is stalled while a job runs, so
+// the write-back can borrow it. Sums wrap at 32 bits.
+assign wb_needed       = descriptor_reg.flags[FLAG_WRITEBACK] || descriptor_reg.flags[FLAG_ACCUMULATE];
+assign shm_rd_addr_int = wb_active ? wb_addr : shm_cpu_rd_addr;
+assign shm_cpu_rd_data = shm_rd_data_int;
+`ifdef NO_ACCUMULATE
+// negative control: accumulate behaves like plain write-back
 assign wb_data   = result_read_data[31:0];
+`else
+assign wb_data   = descriptor_reg.flags[FLAG_ACCUMULATE] ? (shm_rd_data_int + result_read_data[31:0])
+                                                         : result_read_data[31:0];
+`endif
 
 `ifdef NO_WRITEBACK
 // negative control: the state machine still spends the cycles, nothing is written
@@ -522,7 +537,7 @@ begin
             if (dense_error)
                 next_state = SCHED_ERROR;
 
-            else if (dense_done && descriptor_reg.flags[FLAG_WRITEBACK])
+            else if (dense_done && wb_needed)
                 next_state = SCHED_WRITEBACK;
 
             else if (dense_done)
@@ -536,7 +551,7 @@ begin
             if (sparse_error)
                 next_state = SCHED_ERROR;
 
-            else if (sparse_done && descriptor_reg.flags[FLAG_WRITEBACK])
+            else if (sparse_done && wb_needed)
                 next_state = SCHED_WRITEBACK;
 
             else if (sparse_done)
