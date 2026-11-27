@@ -326,37 +326,37 @@ module accelerator_top_tb;
             dense_bytes[0]  <= 0; dense_bytes[1]  <= 0;
         end
         else begin
-            if (dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.mem_req_valid &&
-                dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.mem_req_ready &&
+            if (dut.u_scheduler_engine.u_sparse_subsystem.mem_req_valid &&
+                dut.u_scheduler_engine.u_sparse_subsystem.mem_req_ready &&
                 !prev_sparse_mem_valid)
             begin
-                if (dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.mem_req_addr < WIN_A_HI)
+                if (dut.u_scheduler_engine.u_sparse_subsystem.mem_req_addr < WIN_A_HI)
                     sparse_bytes[0] <= sparse_bytes[0] +
-                        dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.mem_req_bytes;
-                else if (dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.mem_req_addr < WIN_B_HI)
+                        dut.u_scheduler_engine.u_sparse_subsystem.mem_req_bytes;
+                else if (dut.u_scheduler_engine.u_sparse_subsystem.mem_req_addr < WIN_B_HI)
                     sparse_bytes[1] <= sparse_bytes[1] +
-                        dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.mem_req_bytes;
+                        dut.u_scheduler_engine.u_sparse_subsystem.mem_req_bytes;
                 else
                     sparse_bytes[2] <= sparse_bytes[2] +
-                        dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.mem_req_bytes;
+                        dut.u_scheduler_engine.u_sparse_subsystem.mem_req_bytes;
             end
 
-            if (dut.u_scheduler_engine.u_dense_subsystem.u_main_memory.mem_req_valid &&
-                dut.u_scheduler_engine.u_dense_subsystem.u_main_memory.mem_req_ready &&
+            if (dut.u_scheduler_engine.u_dense_subsystem.mem_req_valid &&
+                dut.u_scheduler_engine.u_dense_subsystem.mem_req_ready &&
                 !prev_dense_mem_valid)
             begin
-                if (dut.u_scheduler_engine.u_dense_subsystem.u_main_memory.mem_req_addr < WIN_A_HI)
+                if ((dut.u_scheduler_engine.u_dense_subsystem.mem_req_addr - 32'h1_0000) < WIN_A_HI)
                     dense_bytes[0] <= dense_bytes[0] +
-                        dut.u_scheduler_engine.u_dense_subsystem.u_main_memory.mem_req_bytes;
+                        dut.u_scheduler_engine.u_dense_subsystem.mem_req_bytes;
                 else
                     dense_bytes[1] <= dense_bytes[1] +
-                        dut.u_scheduler_engine.u_dense_subsystem.u_main_memory.mem_req_bytes;
+                        dut.u_scheduler_engine.u_dense_subsystem.mem_req_bytes;
             end
 
-            prev_sparse_mem_valid <= dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.mem_req_valid &&
-                                      dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.mem_req_ready;
-            prev_dense_mem_valid  <= dut.u_scheduler_engine.u_dense_subsystem.u_main_memory.mem_req_valid &&
-                                      dut.u_scheduler_engine.u_dense_subsystem.u_main_memory.mem_req_ready;
+            prev_sparse_mem_valid <= dut.u_scheduler_engine.u_sparse_subsystem.mem_req_valid &&
+                                      dut.u_scheduler_engine.u_sparse_subsystem.mem_req_ready;
+            prev_dense_mem_valid  <= dut.u_scheduler_engine.u_dense_subsystem.mem_req_valid &&
+                                      dut.u_scheduler_engine.u_dense_subsystem.mem_req_ready;
         end
     end
 
@@ -564,9 +564,9 @@ module accelerator_top_tb;
         begin
             for (i = 0; i < 4; i = i + 1) begin
                 if (to_sparse_mem)
-                    dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.memory[byte_off + i] = val[i*8 +: 8];
+                    dut.u_scheduler_engine.u_shared_memory.memory[byte_off + i] = val[i*8 +: 8];
                 else
-                    dut.u_scheduler_engine.u_dense_subsystem.u_main_memory.memory[byte_off + i]  = val[i*8 +: 8];
+                    dut.u_scheduler_engine.u_shared_memory.memory[32'h1_0000 + byte_off + i] = val[i*8 +: 8];   // dense region
             end
         end
     endtask
@@ -576,7 +576,7 @@ module accelerator_top_tb;
         logic [31:0] w;
         begin
             for (i = 0; i < 4; i = i + 1)
-                w[i*8 +: 8] = dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.memory[byte_off + i];
+                w[i*8 +: 8] = dut.u_scheduler_engine.u_shared_memory.memory[byte_off + i];
             peek_sparse_word = w;
         end
     endfunction
@@ -756,7 +756,7 @@ module accelerator_top_tb;
         );
 
         load_descriptor(
-            1, 32'h1000_0000, 32'h1000_0100, 32'h0000_0000, 32'h1000_0200,
+            1, 32'h1001_0000, 32'h1001_0100, 32'h0000_0000, 32'h1001_0200,   // dense data at +0x1_0000
             16'd8, 16'd8, 16'd8, 16'd32, 16'd32, 16'd32,
             8'd4, 8'b0000_0000   // dense
         );
@@ -960,7 +960,7 @@ module accelerator_top_tb;
             8'd4, 8'b0000_0001   // sparse
         );
         load_descriptor(
-            3, 32'h1000_0000, 32'h1000_0100, 32'h0000_0000, 32'h1000_0200,
+            3, 32'h1001_0000, 32'h1001_0100, 32'h0000_0000, 32'h1001_0200,   // dense data at +0x1_0000
             16'd8, 16'd8, 16'd8, 16'd32, 16'd32, 16'd32,
             8'd4, 8'b0000_0000   // dense
         );

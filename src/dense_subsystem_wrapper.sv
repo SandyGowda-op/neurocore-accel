@@ -42,7 +42,8 @@ module dense_subsystem_wrapper #(
     parameter int DATA_WIDTH      = 32,
     parameter int SPAD_DEPTH      = 64,
     parameter int SPAD_ADDR_WIDTH = 6,
-    parameter bit VERBOSE         = 1'b0
+    parameter bit VERBOSE         = 1'b0,
+    parameter bit EXT_MEM         = 1'b0
 
 )(
     //==========================================================================
@@ -98,7 +99,20 @@ output logic [31:0] debug_compute_output_count,
 
     input  logic        wb_en,
     input  logic [31:0] wb_addr,
-    input  logic [31:0] wb_data
+    input  logic [31:0] wb_data,
+
+    //==========================================================================
+    // External (shared) memory, used when EXT_MEM = 1. With EXT_MEM = 0 the
+    // wrapper keeps its own private memory, as before.
+    //==========================================================================
+
+    output logic        ext_mem_req_valid,
+    input  logic        ext_mem_req_ready,
+    output logic [31:0] ext_mem_req_addr,
+    output logic [31:0] ext_mem_req_bytes,
+    input  logic        ext_mem_rvalid,
+    input  logic [63:0] ext_mem_rdata,
+    input  logic        ext_mem_rlast
 
 );
 
@@ -423,37 +437,52 @@ compute_controller_pipelined #(
     // Main Memory Model
     //==========================================================================
 
+
+    generate if (EXT_MEM) begin : g_ext_mem
+        assign ext_mem_req_valid = mem_req_valid;
+        assign ext_mem_req_addr  = mem_req_addr;
+        assign ext_mem_req_bytes = mem_req_bytes;
+        assign mem_req_ready     = ext_mem_req_ready;
+        assign mem_rvalid        = ext_mem_rvalid;
+        assign mem_rdata         = ext_mem_rdata;
+        assign mem_rlast         = ext_mem_rlast;
+    end else begin : g_own_mem
+        assign ext_mem_req_valid = 1'b0;
+        assign ext_mem_req_addr  = '0;
+        assign ext_mem_req_bytes = '0;
+
     main_memory_model #(
-        .MEMORY_INIT_FILE("mem files/dense_data_memory.mem"),
-        .DATA_WIDTH     (64),
-        .MEMORY_SIZE    (65536),
-        .MEMORY_LATENCY (3),
-        .VERBOSE        (VERBOSE)
-    ) u_main_memory (
-
-        .clk            (clk),
-        .rst            (rst),
-
-        // DMA request channel
-        .mem_req_valid  (mem_req_valid),
-        .mem_req_ready  (mem_req_ready),
-
-        .mem_req_addr   (mem_req_addr),
-        .mem_req_bytes  (mem_req_bytes),
-
-        // Current DMA path is read-only.
-        .mem_req_write  (1'b0),
-
-        // Read data channel
-        .mem_rvalid     (mem_rvalid),
-        .mem_rdata      (mem_rdata),
-        .mem_rlast      (mem_rlast),
-
-        // Result write-back
-        .mem_wr_en      (wb_en),
-        .mem_wr_addr    (wb_addr),
-        .mem_wr_data    (wb_data)
-    );
+            .MEMORY_INIT_FILE("mem files/dense_data_memory.mem"),
+            .DATA_WIDTH     (64),
+            .MEMORY_SIZE    (65536),
+            .MEMORY_LATENCY (3),
+            .VERBOSE        (VERBOSE)
+        ) u_main_memory (
+    
+            .clk            (clk),
+            .rst            (rst),
+    
+            // DMA request channel
+            .mem_req_valid  (mem_req_valid),
+            .mem_req_ready  (mem_req_ready),
+    
+            .mem_req_addr   (mem_req_addr),
+            .mem_req_bytes  (mem_req_bytes),
+    
+            // Current DMA path is read-only.
+            .mem_req_write  (1'b0),
+    
+            // Read data channel
+            .mem_rvalid     (mem_rvalid),
+            .mem_rdata      (mem_rdata),
+            .mem_rlast      (mem_rlast),
+    
+            // Result write-back
+            .mem_wr_en      (wb_en),
+            .mem_wr_addr    (wb_addr),
+            .mem_wr_data    (wb_data)
+        );
+    end endgenerate
 
     //==========================================================================
     // Scratchpad Controller

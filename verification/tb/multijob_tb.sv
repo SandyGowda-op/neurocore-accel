@@ -112,7 +112,7 @@ module multijob_tb;
                  ident ? "identity" : "reversed (desc j -> window N-1-j)");
         for (j = 0; j < n_jobs; j = j + 1) begin
             load_desc(j[DESC_INDEX_WIDTH-1:0],      32'h1000_0000 + win(j)*32'h400, 1'b1);
-            load_desc((64+j),                        32'h1000_0000 + win(j)*32'h400, 1'b0);
+            load_desc((64+j),                        32'h1001_0000 + win(j)*32'h400, 1'b0);   // dense image at +0x1_0000
         end
         repeat (3) @(posedge clk);
         // alternate sparse/dense so consecutive jobs differ in BOTH data and path

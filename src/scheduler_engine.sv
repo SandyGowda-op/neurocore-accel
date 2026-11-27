@@ -85,7 +85,17 @@ module scheduler_engine
     //----------------------------------------------------------
 
     input  logic [5:0]         result_read_index,
-    output logic signed [63:0] result_read_data
+    output logic signed [63:0] result_read_data,
+
+    //----------------------------------------------------------
+    // CPU access to the shared accelerator memory (LW / SW window)
+    //----------------------------------------------------------
+
+    input  logic [31:0]        shm_cpu_rd_addr,
+    output logic [31:0]        shm_cpu_rd_data,
+    input  logic               shm_cpu_wr_en,
+    input  logic [31:0]        shm_cpu_wr_addr,
+    input  logic [31:0]        shm_cpu_wr_data
 
 );
 
@@ -166,6 +176,7 @@ assign sparse_error = 1'b0;
 // Result write-back (FLAG_WRITEBACK)
 //----------------------------------------------------------
 
+logic        job_is_sparse;     // set once per job at SCHED_SELECT (see below)
 logic [5:0]  wb_idx;
 logic        wb_active;
 logic [31:0] wb_addr;
@@ -173,8 +184,23 @@ logic [31:0] wb_data;
 logic        dense_wb_en;
 logic        sparse_wb_en;
 
+//----------------------------------------------------------
+// Shared accelerator memory: ONE memory for both subsystems (they never run
+// at the same time) and the CPU window. Sparse image at offset 0, dense image
+// at offset 0x1_0000 (so dense data lives at 0x1001_0000 and up).
+//----------------------------------------------------------
+
+logic        de_req_valid, de_req_ready, sp_req_valid, sp_req_ready;
+logic [31:0] de_req_addr, de_req_bytes, sp_req_addr, sp_req_bytes;
+logic        shm_req_valid, shm_req_ready, shm_rvalid, shm_rlast;
+logic [31:0] shm_req_addr, shm_req_bytes;
+logic [63:0] shm_rdata;
+logic        shm_wr_en;
+logic [31:0] shm_wr_addr, shm_wr_data;
+
 dense_subsystem_wrapper #(
-    .VERBOSE (VERBOSE)
+    .VERBOSE (VERBOSE),
+    .EXT_MEM (1'b1)
 ) u_dense_subsystem (
 
     .clk (clk),
@@ -204,15 +230,24 @@ dense_subsystem_wrapper #(
     .debug_compute_mac_count    (debug_dense_mac_count),
     .debug_compute_output_count (),
 
-    .wb_en   (dense_wb_en),
-    .wb_addr (wb_addr),
-    .wb_data (wb_data)
+    .wb_en   (1'b0),            // write-back goes to the shared memory below
+    .wb_addr ('0),
+    .wb_data ('0),
+
+    .ext_mem_req_valid (de_req_valid),
+    .ext_mem_req_ready (de_req_ready),
+    .ext_mem_req_addr  (de_req_addr),
+    .ext_mem_req_bytes (de_req_bytes),
+    .ext_mem_rvalid    (shm_rvalid && !job_is_sparse),
+    .ext_mem_rdata     (shm_rdata),
+    .ext_mem_rlast     (shm_rlast)
 );
 
 assign dense_busy = ~dense_done;
 
 sparse_subsystem_wrapper #(
-    .VERBOSE (VERBOSE)
+    .VERBOSE (VERBOSE),
+    .EXT_MEM (1'b1)
 ) u_sparse_subsystem (
 
     .clk (clk),
@@ -229,9 +264,56 @@ sparse_subsystem_wrapper #(
     .debug_compute_result     (debug_sparse_result),
     .debug_compute_mac_count  (debug_sparse_mac_count),
 
-    .wb_en   (sparse_wb_en),
-    .wb_addr (wb_addr),
-    .wb_data (wb_data)
+    .wb_en   (1'b0),
+    .wb_addr ('0),
+    .wb_data ('0),
+
+    .ext_mem_req_valid (sp_req_valid),
+    .ext_mem_req_ready (sp_req_ready),
+    .ext_mem_req_addr  (sp_req_addr),
+    .ext_mem_req_bytes (sp_req_bytes),
+    .ext_mem_rvalid    (shm_rvalid && job_is_sparse),
+    .ext_mem_rdata     (shm_rdata),
+    .ext_mem_rlast     (shm_rlast)
+);
+
+// the subsystem of the current job owns the memory's DMA channel
+assign shm_req_valid = job_is_sparse ? sp_req_valid : de_req_valid;
+assign shm_req_addr  = job_is_sparse ? sp_req_addr  : de_req_addr;
+assign shm_req_bytes = job_is_sparse ? sp_req_bytes : de_req_bytes;
+assign sp_req_ready  =  job_is_sparse && shm_req_ready;
+assign de_req_ready  = !job_is_sparse && shm_req_ready;
+
+// one write port: result write-back, or a CPU store through the window
+// (never both: the CPU's window guard stalls stores while a job runs)
+assign shm_wr_en   = dense_wb_en || sparse_wb_en || (shm_cpu_wr_en === 1'b1);
+assign shm_wr_addr = wb_active ? wb_addr : shm_cpu_wr_addr;
+assign shm_wr_data = wb_active ? wb_data : shm_cpu_wr_data;
+
+main_memory_model #(
+    .DATA_WIDTH        (64),
+    .MEMORY_SIZE       (131072),
+    .MEMORY_LATENCY    (3),
+    .MEMORY_INIT_FILE  ("mem files/sparse_data_memory.mem"),
+    .MEMORY_INIT_FILE2 ("mem files/dense_data_memory.mem"),
+    .INIT2_OFFSET      (32'h0001_0000),
+    .VERBOSE           (VERBOSE)
+) u_shared_memory (
+    .clk           (clk),
+    .rst           (rst),
+    .mem_req_valid (shm_req_valid),
+    .mem_req_ready (shm_req_ready),
+    .mem_req_addr  (shm_req_addr),
+    .mem_req_bytes (shm_req_bytes),
+    .mem_req_write (1'b0),
+    .mem_rvalid    (shm_rvalid),
+    .mem_rdata     (shm_rdata),
+    .mem_rlast     (shm_rlast),
+    .mem_wr_en     (shm_wr_en),
+    .mem_wr_addr   (shm_wr_addr),
+    .mem_wr_data   (shm_wr_data),
+    .cpu_rd_addr   (shm_cpu_rd_addr),
+    .cpu_rd_data   (shm_cpu_rd_data)
 );
 
 assign sparse_busy = ~sparse_done;
@@ -243,7 +325,7 @@ assign sparse_busy = ~sparse_done;
 // active_scheduler is latched at SCHED_SELECT and only changes at the next
 // job's SCHED_SELECT, so this stays valid for the whole job, exactly the
 // window a CPU-side accel_done_reg would gate a read to.
-wire job_is_sparse = (active_scheduler != SCHEDULER_DENSE);
+assign job_is_sparse = (active_scheduler != SCHEDULER_DENSE);
 
 // Dense has no storage of its own -- debug_dense_result_valid/row/col/data
 // is a one-shot stream, gone the cycle after it pulses. Capture it here so

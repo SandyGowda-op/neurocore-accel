@@ -33,6 +33,10 @@ module main_memory_model #(
     parameter integer MEMORY_LATENCY = 3,
     parameter string MEMORY_INIT_FILE =
     "mem files/data_memory.mem",
+    // optional second image, loaded at byte offset INIT2_OFFSET (shared memory:
+    // sparse image at 0, dense image at 0x1_0000)
+    parameter string MEMORY_INIT_FILE2 = "",
+    parameter integer INIT2_OFFSET = 0,
     parameter bit VERBOSE = 1'b0
 
 )(
@@ -66,7 +70,15 @@ module main_memory_model #(
 
     input  logic        mem_wr_en,
     input  logic [31:0] mem_wr_addr,
-    input  logic [31:0] mem_wr_data
+    input  logic [31:0] mem_wr_data,
+
+    //==========================================================
+    // CPU load port: one 32-bit word, combinational (the CPU's MEM stage).
+    // CPU stores use the write port above (muxed outside).
+    //==========================================================
+
+    input  logic [31:0] cpu_rd_addr,
+    output logic [31:0] cpu_rd_data
 
 );
 
@@ -110,6 +122,8 @@ initial begin
         memory[init_i] = 8'h00;   // no X on short images
 
     $readmemh(MEMORY_INIT_FILE, memory);
+    if (MEMORY_INIT_FILE2 != "")
+        $readmemh(MEMORY_INIT_FILE2, memory, INIT2_OFFSET);
 
 end
 
@@ -473,6 +487,15 @@ always @(state or current_address or beat_counter) begin  // [fast_memmodel]
     end
 
 end
+
+//==============================================================================
+// CPU load port
+//==============================================================================
+
+wire [31:0] cpu_rd_index = cpu_rd_addr - MEM_BASE;
+wire        cpu_rd_ok    = (cpu_rd_addr >= MEM_BASE) && (cpu_rd_index + 4 <= MEMORY_SIZE);
+assign cpu_rd_data = cpu_rd_ok ? {memory[cpu_rd_index + 3], memory[cpu_rd_index + 2],
+                                  memory[cpu_rd_index + 1], memory[cpu_rd_index]} : 32'd0;
 
 //==============================================================================
 // Write-back port

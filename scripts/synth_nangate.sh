@@ -23,13 +23,15 @@ cat > "$OUT/bb.sv" <<'EOF'
 module main_memory_model #(
   parameter integer DATA_WIDTH = 64, parameter integer MEMORY_SIZE = 65536,
   parameter integer MEMORY_LATENCY = 3, parameter string MEMORY_INIT_FILE = "",
+  parameter string MEMORY_INIT_FILE2 = "", parameter integer INIT2_OFFSET = 0,
   parameter bit VERBOSE = 1'b0, parameter logic [31:0] MEM_BASE = 32'h1000_0000
 )( input logic clk, input logic rst,
    input logic mem_req_valid, output logic mem_req_ready,
    input logic [31:0] mem_req_addr, input logic [31:0] mem_req_bytes,
    input logic mem_req_write,
    output logic mem_rvalid, output logic [63:0] mem_rdata, output logic mem_rlast,
-   input logic mem_wr_en, input logic [31:0] mem_wr_addr, input logic [31:0] mem_wr_data );
+   input logic mem_wr_en, input logic [31:0] mem_wr_addr, input logic [31:0] mem_wr_data,
+   input logic [31:0] cpu_rd_addr, output logic [31:0] cpu_rd_data );
 endmodule
 EOF
 
@@ -74,7 +76,7 @@ setundef -zero
 hilomap -hicell LOGIC1_X1 Z -locell LOGIC0_X1 Z
 insbuf -buf BUF_X1 A Z
 opt_clean -purge
-setparam -unset DATA_WIDTH -unset MEMORY_SIZE -unset MEMORY_LATENCY -unset MEMORY_INIT_FILE -unset VERBOSE -unset MEM_BASE t:main_memory_model*
+setparam -unset DATA_WIDTH -unset MEMORY_SIZE -unset MEMORY_LATENCY -unset MEMORY_INIT_FILE -unset MEMORY_INIT_FILE2 -unset INIT2_OFFSET -unset VERBOSE -unset MEM_BASE t:main_memory_model*
 setparam -unset INIT_FILE -unset USE_INIT_FILE t:descriptor_memory*
 write_verilog -noattr -noexpr -nohex -nodec $OUT/netlist_flat.v
 EOF

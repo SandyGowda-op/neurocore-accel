@@ -27,7 +27,16 @@ RISC-V CPU through custom instructions.
           transfer engine (burst DMA + FIFO) → scratchpad A/B         transfer engine → scratchpad A/B/meta
           pipelined compute controller (1 MAC/cycle)                  operand loader → 8×8 sparse compute
                                   └──────────────► result_read_index / result_read_data ◄────┘
+                                  both DMA engines and write-back ──► one shared data memory (128 KB)
+ shm_rd_* / shm_wr_* (CPU port) ──────────────────────────────────►   0x1000_0000 sparse image
+                                                                      0x1001_0000 dense image
 ```
+
+The two engines take turns on one shared data memory (only one job runs at a
+time). `shm_rd_*`/`shm_wr_*` give a CPU word access to it. The host is
+responsible for not touching it while `busy` is high: the CPU in
+[neurocore](https://github.com/SandyGowda-op/neurocore) stalls `LW`/`SW` to
+that window while a job runs, and tests that there.
 
 ## Descriptor format (8 × 32-bit words)
 
@@ -80,9 +89,11 @@ so they are kept out of the regression (see `STALE.md`).
 
 - One 8×8 tile per descriptor; no K-tile accumulation.
 - Write-back (flags bit 6) stores the low 32 bits of each result into the
-  subsystem's own memory; it costs 63 cycles per job.
-- `main_memory_model.sv` is a behavioural simulation model, one private copy
-  per subsystem, read-only. It is black-boxed in synthesis.
+  shared data memory; it costs 63 cycles per job.
+- `main_memory_model.sv` (the shared data memory) is a behavioural simulation
+  model. It is black-boxed in synthesis.
+- The shared-memory CPU port has no arbitration of its own; the host must not
+  use it while a job runs. It is tested from the CPU repo, not here.
 - The sparse path trusts the descriptor and metadata (no 2:4 validation).
 - The dense MAC counter is cumulative across jobs.
 

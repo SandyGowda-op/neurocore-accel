@@ -56,16 +56,19 @@ module writeback_tb;
     integer errors = 0, seed = 1, seed_arg = 1;
 
     // ---------------------------------------------------------------- memory access
+    // One shared memory now. Dense operands go in the dense region (+0x1_0000),
+    // sparse operands in the sparse region (+0x0); the dst buffer follows the job.
+    function automatic integer region(input bit sp);
+        region = sp ? 0 : 'h1_0000;
+    endfunction
     task automatic poke(input bit sp, input integer off, input logic [31:0] v);
         for (int i = 0; i < 4; i++)
-            if (sp) dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.memory[off + i] = v[i*8 +: 8];
-            else    dut.u_scheduler_engine.u_dense_subsystem.u_main_memory.memory[off + i]  = v[i*8 +: 8];
+            dut.u_scheduler_engine.u_shared_memory.memory[region(sp) + off + i] = v[i*8 +: 8];
     endtask
     function automatic logic [31:0] peek(input bit sp, input integer off);
         logic [31:0] w;
         for (int i = 0; i < 4; i++)
-            w[i*8 +: 8] = sp ? dut.u_scheduler_engine.u_sparse_subsystem.u_main_memory.memory[off + i]
-                             : dut.u_scheduler_engine.u_dense_subsystem.u_main_memory.memory[off + i];
+            w[i*8 +: 8] = dut.u_scheduler_engine.u_shared_memory.memory[region(sp) + off + i];
         return w;
     endfunction
 
@@ -190,9 +193,13 @@ module writeback_tb;
         compute_golden(sp);
         $display("  operands: B0[0..3] = %0d %0d %0d %0d  (seed %0d)", B0[0], B0[1], B0[2], B0[3], seed_arg);
 
-        load_desc(d0,     OFF_A0, OFF_B0,  OFF_M0, OFF_DST, sp, 1'b0);   // plain
-        load_desc(d0 + 1, OFF_A0, OFF_B0,  OFF_M0, OFF_DST, sp, 1'b1);   // with write-back
-        load_desc(d0 + 2, OFF_A1, OFF_DST, OFF_M1, 'h1800,  sp, 1'b0);   // consumes dst as B
+        begin : descs
+            integer R;
+            R = region(sp);
+            load_desc(d0,     R + OFF_A0, R + OFF_B0,  R + OFF_M0, R + OFF_DST, sp, 1'b0);   // plain
+            load_desc(d0 + 1, R + OFF_A0, R + OFF_B0,  R + OFF_M0, R + OFF_DST, sp, 1'b1);   // with write-back
+            load_desc(d0 + 2, R + OFF_A1, R + OFF_DST, R + OFF_M1, R + 'h1800,  sp, 1'b0);   // consumes dst as B
+        end
         repeat (3) @(posedge clk);
 
         $display("---- %s ----", tag);

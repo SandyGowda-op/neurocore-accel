@@ -106,7 +106,17 @@ module accelerator_top #(
 
     output logic [DESC_INDEX_WIDTH-1:0] debug_current_job_index,
     output job_status_t                 debug_job_status,
-    output logic                        desc_fetch_busy
+    output logic                        desc_fetch_busy,
+
+    //==========================================================================
+    // CPU window onto the shared accelerator memory (0x1000_0000 - 0x1001_FFFF)
+    //==========================================================================
+
+    input  logic [31:0]                 shm_rd_addr,
+    output logic [31:0]                 shm_rd_data,
+    input  logic                        shm_wr_en,
+    input  logic [31:0]                 shm_wr_addr,
+    input  logic [31:0]                 shm_wr_data
 );
 
     //==========================================================================
@@ -250,7 +260,13 @@ module accelerator_top #(
         .debug_sparse_mac_count (debug_sparse_mac_count),
 
         .result_read_index (result_read_index_in),
-        .result_read_data  (result_read_data_out)
+        .result_read_data  (result_read_data_out),
+
+        .shm_cpu_rd_addr (shm_rd_addr),
+        .shm_cpu_rd_data (shm_rd_data),
+        .shm_cpu_wr_en   (shm_wr_en),
+        .shm_cpu_wr_addr (shm_wr_addr),
+        .shm_cpu_wr_data (shm_wr_data)
     );
 
     //==========================================================================
