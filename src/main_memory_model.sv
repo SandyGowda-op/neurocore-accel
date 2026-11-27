@@ -56,7 +56,17 @@ module main_memory_model #(
 
     output logic        mem_rvalid,
     output logic [63:0]  mem_rdata,
-    output logic        mem_rlast
+    output logic        mem_rlast,
+
+    //==========================================================
+    // Result write-back port (one 32-bit word per cycle, little-endian).
+    // Used only between jobs (never while a read burst is streaming).
+    // Left unconnected (z) it never writes.
+    //==========================================================
+
+    input  logic        mem_wr_en,
+    input  logic [31:0] mem_wr_addr,
+    input  logic [31:0] mem_wr_data
 
 );
 
@@ -462,6 +472,24 @@ always @(state or current_address or beat_counter) begin  // [fast_memmodel]
 
     end
 
+end
+
+//==============================================================================
+// Write-back port
+//==============================================================================
+
+integer wr_i;
+logic [31:0] wr_index;
+
+always @(posedge clk) begin
+    if (!rst && mem_wr_en === 1'b1) begin
+        wr_index = mem_wr_addr - MEM_BASE;
+        if (mem_wr_addr >= MEM_BASE && wr_index + 4 <= MEMORY_SIZE) begin
+            for (wr_i = 0; wr_i < 4; wr_i = wr_i + 1)
+                memory[wr_index + wr_i] <= mem_wr_data[wr_i*8 +: 8];
+        end else
+            $display("MEM_OOB_WR [%0t] %m addr=%08h", $time, mem_wr_addr);
+    end
 end
 
 //==============================================================================

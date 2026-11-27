@@ -96,7 +96,15 @@ module sparse_subsystem_wrapper #(
     //==========================================================================
 
     output logic signed [63:0] debug_compute_result [0:7][0:7],
-    output logic [31:0]        debug_compute_mac_count
+    output logic [31:0]        debug_compute_mac_count,
+
+    //==========================================================================
+    // Result write-back into this subsystem's memory (driven by scheduler_engine)
+    //==========================================================================
+
+    input  logic        wb_en,
+    input  logic [31:0] wb_addr,
+    input  logic [31:0] wb_data
 
 );
 
@@ -340,7 +348,11 @@ module sparse_subsystem_wrapper #(
 
         .mem_rvalid (mem_rvalid),
         .mem_rdata  (mem_rdata),
-        .mem_rlast  (mem_rlast)
+        .mem_rlast  (mem_rlast),
+
+        .mem_wr_en   (wb_en),
+        .mem_wr_addr (wb_addr),
+        .mem_wr_data (wb_data)
     );
 
 endmodule

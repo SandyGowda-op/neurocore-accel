@@ -28,7 +28,8 @@ module main_memory_model #(
    input logic mem_req_valid, output logic mem_req_ready,
    input logic [31:0] mem_req_addr, input logic [31:0] mem_req_bytes,
    input logic mem_req_write,
-   output logic mem_rvalid, output logic [63:0] mem_rdata, output logic mem_rlast );
+   output logic mem_rvalid, output logic [63:0] mem_rdata, output logic mem_rlast,
+   input logic mem_wr_en, input logic [31:0] mem_wr_addr, input logic [31:0] mem_wr_data );
 endmodule
 EOF
 

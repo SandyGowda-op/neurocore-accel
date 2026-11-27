@@ -229,4 +229,9 @@ localparam int FLAG_ACCUMULATE    = 4;
 
 localparam int FLAG_RELU_ENABLE = 5;
 
+// flags[6] : Write the 8x8 result back to memory at dst_addr when the job
+//            finishes (row-major, strideC bytes per row, low 32 bits of each
+//            64-bit accumulator). Lets the next descriptor read it as an operand.
+localparam int FLAG_WRITEBACK     = 6;
+
 endpackage

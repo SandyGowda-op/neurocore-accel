@@ -34,6 +34,16 @@ for args in "32 1" "64 7 +IDENT"; do
   r=$(echo "$s" | grep -q "MULTIJOB: PASS" && echo "$s" | grep -q "MEM_OOB beats: 0" && echo PASS || echo FAIL)
   check "multijob_tb ($args)" "$r"
 done
+# result write-back + layer chaining (FLAG_WRITEBACK), 5 seeds, and its negative control
+n=0
+for sd in 1 2 3 4 5; do
+  sh scripts/run_tb.sh writeback_tb +SEED=$sd >/dev/null 2>&1
+  grep -q "WRITEBACK: PASS" results/writeback_tb.log && n=$((n+1))
+done
+check "writeback_tb (5 seeds, dense + sparse)" "$([ "$n" = 5 ] && echo PASS || echo FAIL)"
+DEFS="-DNO_WRITEBACK" sh scripts/run_tb.sh writeback_tb >/dev/null 2>&1
+r=$(grep -q "WRITEBACK: PASS" results/writeback_tb.log && echo FAIL || echo PASS)
+check "  neg. control -DNO_WRITEBACK fails (as it should)" "$r"
 
 printf -- '----\npassed: %s   failed: %s   (%ss)\n' $ok $bad $(( $(date +%s) - t0 )) | tee -a "$OUT"
 [ "$bad" = 0 ]

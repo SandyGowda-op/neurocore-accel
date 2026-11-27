@@ -105,7 +105,10 @@ typedef enum logic [2:0]
 
     SCHED_COMPLETE,
 
-    SCHED_ERROR
+    SCHED_ERROR,
+
+    // FLAG_WRITEBACK: copy the 64 results to memory at dst_addr, one per cycle
+    SCHED_WRITEBACK
 
 } scheduler_state_t;
 
@@ -159,6 +162,17 @@ logic sparse_error;
 assign dense_error  = 1'b0;
 assign sparse_error = 1'b0;
 
+//----------------------------------------------------------
+// Result write-back (FLAG_WRITEBACK)
+//----------------------------------------------------------
+
+logic [5:0]  wb_idx;
+logic        wb_active;
+logic [31:0] wb_addr;
+logic [31:0] wb_data;
+logic        dense_wb_en;
+logic        sparse_wb_en;
+
 dense_subsystem_wrapper #(
     .VERBOSE (VERBOSE)
 ) u_dense_subsystem (
@@ -188,7 +202,11 @@ dense_subsystem_wrapper #(
     .debug_compute_a_read_count (),
     .debug_compute_b_read_count (),
     .debug_compute_mac_count    (debug_dense_mac_count),
-    .debug_compute_output_count ()
+    .debug_compute_output_count (),
+
+    .wb_en   (dense_wb_en),
+    .wb_addr (wb_addr),
+    .wb_data (wb_data)
 );
 
 assign dense_busy = ~dense_done;
@@ -209,7 +227,11 @@ sparse_subsystem_wrapper #(
     .transfer_done (),
 
     .debug_compute_result     (debug_sparse_result),
-    .debug_compute_mac_count  (debug_sparse_mac_count)
+    .debug_compute_mac_count  (debug_sparse_mac_count),
+
+    .wb_en   (sparse_wb_en),
+    .wb_addr (wb_addr),
+    .wb_data (wb_data)
 );
 
 assign sparse_busy = ~sparse_done;
@@ -235,8 +257,12 @@ always_ff @(posedge clk) begin
             <= debug_dense_result_data;
 end
 
-wire [2:0] result_read_row = result_read_index[5:3];
-wire [2:0] result_read_col = result_read_index[2:0];
+// While writing results back, the internal write-back counter selects the
+// element; otherwise the CPU's FMAC_READ index does. The CPU cannot be reading
+// then: all_done (and so accel_done_reg) only rises after write-back ends.
+wire [5:0] rd_index        = (current_state == SCHED_WRITEBACK) ? wb_idx : result_read_index;
+wire [2:0] result_read_row = rd_index[5:3];
+wire [2:0] result_read_col = rd_index[2:0];
 
 // Sparse source array. debug_sparse_result is a port arriving from
 // sparse_subsystem_wrapper -- exactly the one-boundary 2D-unpacked-array
@@ -255,6 +281,29 @@ wire signed [63:0] sparse_elem = debug_sparse_result[result_read_row][result_rea
 assign result_read_data = job_is_sparse
     ? sparse_elem
     : dense_result_buf[result_read_row][result_read_col];
+
+// element (row, col) goes to dst_addr + row*strideC + col*bytes_per_element
+assign wb_active = (current_state == SCHED_WRITEBACK);
+assign wb_addr   = descriptor_reg.dst_addr
+                 + ({29'd0, result_read_row} * descriptor_reg.strideC)
+                 + ({29'd0, result_read_col} * {24'd0, descriptor_reg.bytes_per_element});
+assign wb_data   = result_read_data[31:0];
+
+`ifdef NO_WRITEBACK
+// negative control: the state machine still spends the cycles, nothing is written
+assign dense_wb_en  = 1'b0;
+assign sparse_wb_en = 1'b0;
+`else
+assign dense_wb_en  = wb_active && !job_is_sparse;
+assign sparse_wb_en = wb_active &&  job_is_sparse;
+`endif
+
+always_ff @(posedge clk) begin
+    if (rst || current_state != SCHED_WRITEBACK)
+        wb_idx <= 6'd0;
+    else
+        wb_idx <= wb_idx + 6'd1;
+end
 
 //----------------------------------------------------------
 // State Register
@@ -391,6 +440,9 @@ begin
             if (dense_error)
                 next_state = SCHED_ERROR;
 
+            else if (dense_done && descriptor_reg.flags[FLAG_WRITEBACK])
+                next_state = SCHED_WRITEBACK;
+
             else if (dense_done)
                 next_state = SCHED_COMPLETE;
 
@@ -402,10 +454,25 @@ begin
             if (sparse_error)
                 next_state = SCHED_ERROR;
 
+            else if (sparse_done && descriptor_reg.flags[FLAG_WRITEBACK])
+                next_state = SCHED_WRITEBACK;
+
             else if (sparse_done)
                 next_state = SCHED_COMPLETE;
 
         end
+
+        end
+
+        //--------------------------------------------------
+        // Write the 64 results back to memory
+        //--------------------------------------------------
+
+        SCHED_WRITEBACK:
+        begin
+
+            if (wb_idx == 6'd63)
+                next_state = SCHED_COMPLETE;
 
         end
 
@@ -509,6 +576,13 @@ begin
         //--------------------------------------------------
 
         SCHED_WAIT:
+        begin
+
+            scheduler_busy = 1'b1;
+
+        end
+
+        SCHED_WRITEBACK:
         begin
 
             scheduler_busy = 1'b1;
