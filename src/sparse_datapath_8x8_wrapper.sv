@@ -594,6 +594,15 @@ module sparse_datapath_8x8_wrapper #(
 
     integer r;
     integer c;
+    // Capture-on-write: every DMA write into the scratchpad is also written into
+    // the matching operand register (bank 0 = compressed A, 1 = B, 2 = metadata),
+    // so the registers are already full when the transfer completes and the
+    // 64-cycle read-back below is skipped. -DSPARSE_READBACK restores the read-back.
+    wire                       cap_we  = scratchpad_dma_en && scratchpad_dma_we;
+    wire [1:0]                 cap_bk  = scratchpad_dma_bank_sel;
+    wire [SPAD_ADDR_WIDTH-1:0] cap_a0  = scratchpad_dma_addr;
+    wire [SPAD_ADDR_WIDTH-1:0] cap_a1  = scratchpad_dma_addr + 1'b1;
+    wire                       cap_two = (scratchpad_dma_pair === 1'b1);
     always_ff @(posedge clk) begin
         if (rst) begin
             read_state <= READ_IDLE;
@@ -611,11 +620,33 @@ module sparse_datapath_8x8_wrapper #(
             if (vb2) dense_b[ix2[5:3]][ix2[2:0]]           <= sparse_b_rdata;
             if (vm2) sparse_metadata[ix2[3:1]][ix2[0]]     <= sparse_metadata_rdata[2:0];
 
+            `ifndef SPARSE_READBACK
+            if (cap_we) begin
+                case (cap_bk)
+                    2'd0: if (cap_a0 < 32) sparse_a[cap_a0[4:2]][cap_a0[1:0]] <= scratchpad_dma_wdata;
+                    2'd1: dense_b[cap_a0[5:3]][cap_a0[2:0]] <= scratchpad_dma_wdata;
+                    2'd2: if (cap_a0 < 16) sparse_metadata[cap_a0[3:1]][cap_a0[0]] <= scratchpad_dma_wdata[2:0];
+                    default: ;
+                endcase
+                if (cap_two) begin
+                    case (cap_bk)
+                        2'd0: if (cap_a1 < 32) sparse_a[cap_a1[4:2]][cap_a1[1:0]] <= scratchpad_dma_wdata_hi;
+                        2'd1: dense_b[cap_a1[5:3]][cap_a1[2:0]] <= scratchpad_dma_wdata_hi;
+                        2'd2: if (cap_a1 < 16) sparse_metadata[cap_a1[3:1]][cap_a1[0]] <= scratchpad_dma_wdata_hi[2:0];
+                        default: ;
+                    endcase
+                end
+            end
+`endif
             case (read_state)
                 READ_IDLE: begin
                     if (compute_start && transfer_complete_latched) begin
                         read_index <= 6'd0;
-                        read_state <= READ_ISSUE;
+                        `ifdef SPARSE_READBACK
+                        read_state <= READ_ISSUE;          // copy the scratchpads into the registers first
+`else
+                        read_state <= READ_COMPLETE;       // registers were filled during the DMA
+`endif
                     end
                 end
                 READ_ISSUE: begin

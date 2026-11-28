@@ -1,8 +1,10 @@
 //==============================================================================
 // profile_tb : where a job's cycles go (one dense, one 2:4 job, with write-back)
 //   Buckets every cycle: descriptor fetch, dispatch, DMA, compute, sequencing,
-//   write-back. Pass: the DMA moves a beat in < 2 cycles on average.
-//   Negative control: -DSPAD_SERIAL_WRITE (3 cycles per beat) -> must FAIL.
+//   write-back. Pass: the DMA moves a beat in < 2 cycles on average, and the
+//   compute start-up (sequencing) is <= 8 cycles for both job types.
+//   Negative controls (must FAIL): -DSPAD_SERIAL_WRITE (3 cycles per beat),
+//   -DSPARSE_READBACK (2:4 operands copied from the scratchpads, 69 cycles).
 //   (Harness below is shared with accumulate_tb.)
 //==============================================================================
 // accumulate_tb : FLAG_ACCUMULATE (dst += A x B), K split into tiles
@@ -214,6 +216,9 @@ module profile_tb;
         @(posedge clk); run <= 1'b0;
         wait (all_done); @(posedge clk); profiling = 0;
         tot = 0; for (int i = 0; i < 7; i++) tot += prof[i];
+        if (prof[P_SEQ] > 8) begin
+            perr++; $display("  [FAIL] %s compute start-up: %0d cycles (needs <= 8)", what, prof[P_SEQ]);
+        end
         if (prof[P_XFER] >= 2 * beats) begin
             perr++; $display("  [FAIL] %s DMA: %0d cycles for %0d beats (needs < 2 per beat)", what, prof[P_XFER], beats);
         end
@@ -234,6 +239,9 @@ module profile_tb;
         profile("sparse", 7'd11);
 `ifdef SPAD_SERIAL_WRITE
         $display("PROFILE: negative-control build (-DSPAD_SERIAL_WRITE)");
+`endif
+`ifdef SPARSE_READBACK
+        $display("PROFILE: negative-control build (-DSPARSE_READBACK)");
 `endif
         if (perr == 0) $display("PROFILE RESULT: PASS"); else $display("PROFILE RESULT: FAIL");
         $finish;

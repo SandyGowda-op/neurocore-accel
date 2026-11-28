@@ -56,7 +56,7 @@ positions are kept (6 codes for the 6 possible pairs).
 
 ## Results
 
-`sh scripts/run_all.sh`, clean checkout; passes on Icarus Verilog 12.0 and 14.0 (devel). All 22 pass in
+`sh scripts/run_all.sh`, clean checkout; passes on Icarus Verilog 12.0 and 14.0 (devel). All 23 pass in
 about 5 s:
 
 | Testbench | What it checks |
@@ -72,7 +72,7 @@ about 5 s:
 | `writeback_tb` (5 seeds + negative control) | `FLAG_WRITEBACK`: result written to `dst_addr`, then consumed by the next descriptor as its B operand (layer chaining), dense and sparse |
 | `accumulate_tb` (5 seeds + negative control) | `FLAG_ACCUMULATE`: an 8×32 × 32×8 product as 4 K-tiles (dense, 2:4, dense, 2:4) adding into one `dst` with a random 32-bit bias; running sum checked after every tile; no extra cycles over write-back (570 vs 570) |
 | `relu_tb` (5 seeds + negative control) | `FLAG_RELU_ENABLE`: `dst = max(C, 0)` for dense and 2:4 jobs; a bias + 4-tile layer with ReLU on the last tile only (no early clamp); `FMAC_READ` stays raw; no extra cycles |
-| `profile_tb` (+ negative control) | where a job's cycles go (fetch, DMA, compute, write-back); passes if the DMA moves a 64-bit beat in under 2 cycles; `-DSPAD_SERIAL_WRITE` must fail |
+| `profile_tb` (+ 2 negative controls) | where a job's cycles go (fetch, DMA, compute, write-back); passes if the DMA moves a 64-bit beat in under 2 cycles and the compute start-up is at most 8 cycles; `-DSPAD_SERIAL_WRITE` and `-DSPARSE_READBACK` must fail |
 | `multijob_tb` (×2) | 32 and 64 different descriptors, each addressing a different memory window |
 
 Measured one-tile performance (from `accelerator_top_tb`):
@@ -81,15 +81,21 @@ Measured one-tile performance (from `accelerator_top_tb`):
 |---|---|---|
 | MACs | 512 | 256 |
 | Compute phase | 580 cycles | 322 cycles |
-| Whole job | 706 cycles | 506 cycles |
+| Whole job | 706 cycles | 440 cycles |
 | Bytes moved | 512 B | 448 B (incl. 64 B metadata) |
 
 Where a job's cycles go (`profile_tb`, with write-back): dense 771 = 27 fetch +
-dispatch, 94 DMA, 4 start-up, 581 compute, 64 write-back, 1; 2:4 570 = 27, 86 DMA,
-69 start-up, 322 compute, 64 write-back, 2. Each scratchpad bank is split into
-an even-word and an odd-word half (two ports each), so the controller writes a
-whole 64-bit DMA beat in one cycle. Before this the DMA took 214 / 190 cycles
-and whole jobs 826 / 610 (`-DSPAD_SERIAL_WRITE` restores that path).
+dispatch, 94 DMA, 4 start-up, 581 compute, 64 write-back, 1; 2:4 504 = 27, 86 DMA,
+4 start-up, 322 compute, 64 write-back, 1. Two changes got here:
+- Each scratchpad bank is split into an even-word and an odd-word half (two
+  ports each), so a whole 64-bit DMA beat is written in one cycle. The DMA
+  used to take 214 / 190 cycles (`-DSPAD_SERIAL_WRITE` restores that).
+- The 2:4 engine computes from its own operand registers. They are now filled
+  as the DMA writes the scratchpads, instead of being copied from the
+  scratchpads afterwards, which took 69 cycles (`-DSPARSE_READBACK` restores that).
+
+Whole jobs went from 826 / 610 cycles to 706 / 440, and the 2:4 speedup per job
+from 1.35× to 1.60×.
 
 `verification/stale/` holds older unit testbenches written against earlier
 versions of the RTL; they fail identically before and after recent changes,
