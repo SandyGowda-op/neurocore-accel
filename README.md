@@ -93,6 +93,8 @@ dispatch, 94 DMA, 4 start-up, 581 compute, 64 write-back, 1; 2:4 504 = 27, 86 DM
 - The 2:4 engine computes from its own operand registers. They are now filled
   as the DMA writes the scratchpads, instead of being copied from the
   scratchpads afterwards, which took 69 cycles (`-DSPARSE_READBACK` restores that).
+  Because the 2:4 engine reads only these registers, the 2:4 path no longer has
+  a scratchpad at all (it is built only with `-DSPARSE_READBACK`).
 
 Whole jobs went from 826 / 610 cycles to 706 / 440, and the 2:4 speedup per job
 from 1.35× to 1.60×.

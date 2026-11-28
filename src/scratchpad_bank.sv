@@ -83,13 +83,8 @@ module scratchpad_bank #(
     wire                  cmp_odd = compute_addr[0];
     wire [ADDR_WIDTH-1:0] cmp_idx = compute_addr >> 1;
 
-    // testbench access (preload / inspect by word address)
-    task automatic poke(input integer a, input logic [DATA_WIDTH-1:0] v);
-        if (a % 2) mem_o[a / 2] = v; else mem_e[a / 2] = v;
-    endtask
-    function automatic logic [DATA_WIDTH-1:0] peek(input integer a);
-        peek = (a % 2) ? mem_o[a / 2] : mem_e[a / 2];
-    endfunction
+    // Testbenches preload / inspect the halves directly: word a lives in
+    // mem_o[a/2] if a is odd, else mem_e[a/2] (see compute_controller_tb).
 
 always_ff @(posedge clk) begin
     if (rst) begin

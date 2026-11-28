@@ -410,6 +410,9 @@ module sparse_datapath_8x8_wrapper #(
 
     logic [SPAD_DATA_WIDTH-1:0] unused_compute_rdata;
 
+`ifdef SPARSE_READBACK
+    // Old path: the DMA fills this scratchpad and the operands are copied out
+    // of it into the registers below after the transfer (69 cycles).
     scratchpad #(
 
         .DATA_WIDTH(SPAD_DATA_WIDTH),
@@ -521,6 +524,16 @@ module sparse_datapath_8x8_wrapper #(
         )
 
     );
+`else
+    // Normal path: the operand registers below capture the DMA writes directly
+    // and are the only copy the 2:4 engine reads, so no scratchpad is needed
+    // here (the scratchpad_controller above still produces the write stream).
+    assign scratchpad_dma_rdata  = '0;
+    assign unused_compute_rdata  = '0;
+    assign sparse_a_rdata        = '0;
+    assign sparse_b_rdata        = '0;
+    assign sparse_metadata_rdata = '0;
+`endif
 
     //==========================================================================
     // Captured Sparse Operands

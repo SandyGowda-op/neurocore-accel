@@ -213,6 +213,21 @@ module compute_controller_tb;
 
     );
 
+    // scratchpad banks are split into even/odd word halves (mem_e / mem_o)
+    task automatic poke_a(input integer w, input logic [31:0] v);
+        if (w % 2) bank_a.mem_o[w / 2] = v; else bank_a.mem_e[w / 2] = v;
+    endtask
+    task automatic poke_b(input integer w, input logic [31:0] v);
+        if (w % 2) bank_b.mem_o[w / 2] = v; else bank_b.mem_e[w / 2] = v;
+    endtask
+    function automatic logic [31:0] peek_a(input integer w);
+        peek_a = (w % 2) ? bank_a.mem_o[w / 2] : bank_a.mem_e[w / 2];
+    endfunction
+    function automatic logic [31:0] peek_b(input integer w);
+        peek_b = (w % 2) ? bank_b.mem_o[w / 2] : bank_b.mem_e[w / 2];
+    endfunction
+
+
     //======================================================================
     // Golden Matrices
     //======================================================================
@@ -339,13 +354,13 @@ module compute_controller_tb;
                     // Bank A
                     //------------------------------------------------------
 
-                    bank_a.poke((r*N)+c, A[r][c]);
+                    poke_a((r*N)+c, A[r][c]);
 
                     //------------------------------------------------------
                     // Bank B
                     //------------------------------------------------------
 
-                    bank_b.poke((r*N)+c, B[r][c]);
+                    poke_b((r*N)+c, B[r][c]);
 
                 end
 
@@ -563,11 +578,11 @@ end
         calculate_golden();
         load_scratchpads();
 
-        $display("TB CHECK: A[0][0] mem=%0d", $signed(bank_a.peek(0)));
-        $display("TB CHECK: A[0][1] mem=%0d", $signed(bank_a.peek(1)));
-        $display("TB CHECK: A[1][0] mem=%0d", $signed(bank_a.peek(8)));
-        $display("TB CHECK: B[0][0] mem=%0d", $signed(bank_b.peek(0)));
-        $display("TB CHECK: B[1][0] mem=%0d", $signed(bank_b.peek(8)));
+        $display("TB CHECK: A[0][0] mem=%0d", $signed(peek_a(0)));
+        $display("TB CHECK: A[0][1] mem=%0d", $signed(peek_a(1)));
+        $display("TB CHECK: A[1][0] mem=%0d", $signed(peek_a(8)));
+        $display("TB CHECK: B[0][0] mem=%0d", $signed(peek_b(0)));
+        $display("TB CHECK: B[1][0] mem=%0d", $signed(peek_b(8)));
 
         
 
