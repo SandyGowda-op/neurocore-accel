@@ -291,13 +291,24 @@ module sparse_datapath_8x8_wrapper #(
 
     logic [SPAD_ADDR_WIDTH-1:0] scratchpad_dma_addr;
     logic [SPAD_DATA_WIDTH-1:0] scratchpad_dma_wdata;
+    logic                       scratchpad_dma_pair;
+    logic [SPAD_DATA_WIDTH-1:0] scratchpad_dma_wdata_hi;
+
+    // DMA beat written in one cycle (even/odd bank halves). -DSPAD_SERIAL_WRITE
+    // restores the old 3-cycle-per-beat path (performance negative control).
+`ifdef SPAD_SERIAL_WRITE
+    localparam bit SPAD_PAIR = 1'b0;
+`else
+    localparam bit SPAD_PAIR = 1'b1;
+`endif
     logic [SPAD_DATA_WIDTH-1:0] scratchpad_dma_rdata;
 
     scratchpad_controller #(
 
         .DMA_DATA_WIDTH (DATA_WIDTH),
         .SPAD_DATA_WIDTH(SPAD_DATA_WIDTH),
-        .SPAD_ADDR_WIDTH(SPAD_ADDR_WIDTH)
+        .SPAD_ADDR_WIDTH(SPAD_ADDR_WIDTH),
+        .PAIR_WRITE     (SPAD_PAIR)
 
     ) u_scratchpad_controller (
 
@@ -342,7 +353,9 @@ module sparse_datapath_8x8_wrapper #(
 
         .spad_wdata(
             scratchpad_dma_wdata
-        )
+        ),
+        .spad_pair(scratchpad_dma_pair),
+        .spad_wdata_hi(scratchpad_dma_wdata_hi)
 
     );
 
@@ -429,6 +442,8 @@ module sparse_datapath_8x8_wrapper #(
         .dma_wdata(
             scratchpad_dma_wdata
         ),
+        .dma_pair(scratchpad_dma_pair),
+        .dma_wdata_hi(scratchpad_dma_wdata_hi),
 
         .dma_rdata(
             scratchpad_dma_rdata

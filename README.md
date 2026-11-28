@@ -56,22 +56,23 @@ positions are kept (6 codes for the 6 possible pairs).
 
 ## Results
 
-`sh scripts/run_all.sh`, clean checkout; passes on Icarus Verilog 12.0 and 14.0 (devel). All 20 pass in
+`sh scripts/run_all.sh`, clean checkout; passes on Icarus Verilog 12.0 and 14.0 (devel). All 22 pass in
 about 5 s:
 
 | Testbench | What it checks |
 |---|---|
 | `mac_unit_tb` | signed MAC, clear, skip |
 | `metadata_decoder_tb` | 2:4 metadata decoding |
-| `scratchpad_tb`, `scratchpad_controller_tb`, `scratchpad_sparse_tb`, `scratchpad_controller_integration_tb` | banks, 64→32-bit DMA writes, sparse read ports, read-after-write timing |
+| `scratchpad_tb`, `scratchpad_controller_tb`, `scratchpad_sparse_tb`, `scratchpad_controller_integration_tb` | banks, 64→32-bit DMA writes, sparse read ports, read-after-write timing (controller in its original serial mode) |
 | `tile_walker_tb` | tile traversal |
 | `compute_controller_tb` | dense 8×8 GEMM with signed operands |
 | `compute_controller_pipelined_tb` | pipelined controller vs original, 50 random seeds |
 | `sparse_compute_controller_tb`, `sparse_datapath_wrapper_tb` | sparse compute path |
 | `accelerator_top_tb` | sparse and dense jobs end to end; the **same** A×B through both paths must agree with each other and a golden model (shipped data and a random case) |
 | `writeback_tb` (5 seeds + negative control) | `FLAG_WRITEBACK`: result written to `dst_addr`, then consumed by the next descriptor as its B operand (layer chaining), dense and sparse |
-| `accumulate_tb` (5 seeds + negative control) | `FLAG_ACCUMULATE`: an 8×32 × 32×8 product as 4 K-tiles (dense, 2:4, dense, 2:4) adding into one `dst` with a random 32-bit bias; running sum checked after every tile; no extra cycles over write-back (674 vs 674) |
+| `accumulate_tb` (5 seeds + negative control) | `FLAG_ACCUMULATE`: an 8×32 × 32×8 product as 4 K-tiles (dense, 2:4, dense, 2:4) adding into one `dst` with a random 32-bit bias; running sum checked after every tile; no extra cycles over write-back (570 vs 570) |
 | `relu_tb` (5 seeds + negative control) | `FLAG_RELU_ENABLE`: `dst = max(C, 0)` for dense and 2:4 jobs; a bias + 4-tile layer with ReLU on the last tile only (no early clamp); `FMAC_READ` stays raw; no extra cycles |
+| `profile_tb` (+ negative control) | where a job's cycles go (fetch, DMA, compute, write-back); passes if the DMA moves a 64-bit beat in under 2 cycles; `-DSPAD_SERIAL_WRITE` must fail |
 | `multijob_tb` (×2) | 32 and 64 different descriptors, each addressing a different memory window |
 
 Measured one-tile performance (from `accelerator_top_tb`):
@@ -80,8 +81,15 @@ Measured one-tile performance (from `accelerator_top_tb`):
 |---|---|---|
 | MACs | 512 | 256 |
 | Compute phase | 580 cycles | 322 cycles |
-| Whole job | 826 cycles | 610 cycles |
+| Whole job | 706 cycles | 506 cycles |
 | Bytes moved | 512 B | 448 B (incl. 64 B metadata) |
+
+Where a job's cycles go (`profile_tb`, with write-back): dense 771 = 27 fetch +
+dispatch, 94 DMA, 4 start-up, 581 compute, 64 write-back, 1; 2:4 570 = 27, 86 DMA,
+69 start-up, 322 compute, 64 write-back, 2. Each scratchpad bank is split into
+an even-word and an odd-word half (two ports each), so the controller writes a
+whole 64-bit DMA beat in one cycle. Before this the DMA took 214 / 190 cycles
+and whole jobs 826 / 610 (`-DSPAD_SERIAL_WRITE` restores that path).
 
 `verification/stale/` holds older unit testbenches written against earlier
 versions of the RTL; they fail identically before and after recent changes,

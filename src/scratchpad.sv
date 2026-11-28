@@ -46,6 +46,8 @@ module scratchpad #(
     input logic                    dma_we,
     input logic [ADDR_WIDTH-1:0]   dma_addr,
     input logic [DATA_WIDTH-1:0]   dma_wdata,
+    input logic                    dma_pair,       // optional: 64-bit beat in one cycle
+    input logic [DATA_WIDTH-1:0]   dma_wdata_hi,
     output logic [DATA_WIDTH-1:0]  dma_rdata,
 
     //======================================================================
@@ -398,6 +400,8 @@ scratchpad_bank #(
     .dma_we    (dma_we),
     .dma_addr  (dma_addr),
     .dma_wdata (dma_wdata),
+    .dma_pair (dma_pair),
+    .dma_wdata_hi (dma_wdata_hi),
     .dma_rdata (dma_rdata_bank_a),
 
     //--------------------------------------------------------------------------
@@ -436,6 +440,8 @@ scratchpad_bank #(
     .dma_we    (dma_we),
     .dma_addr  (dma_addr),
     .dma_wdata (dma_wdata),
+    .dma_pair (dma_pair),
+    .dma_wdata_hi (dma_wdata_hi),
     .dma_rdata (dma_rdata_bank_b),
 
     //--------------------------------------------------------------------------
@@ -474,6 +480,8 @@ scratchpad_bank #(
     .dma_we    (dma_we),
     .dma_addr  (dma_addr),
     .dma_wdata (dma_wdata),
+    .dma_pair (dma_pair),
+    .dma_wdata_hi (dma_wdata_hi),
     .dma_rdata (dma_rdata_bank_c),
 
     //--------------------------------------------------------------------------

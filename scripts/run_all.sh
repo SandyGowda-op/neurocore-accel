@@ -64,6 +64,12 @@ check "relu_tb (5 seeds, single jobs + 4-tile layer)" "$([ "$n" = 5 ] && echo PA
 DEFS="-DNO_RELU" sh scripts/run_tb.sh relu_tb >/dev/null 2>&1
 r=$(grep -q "RELU: PASS" results/relu_tb.log && echo FAIL || echo PASS)
 check "  neg. control -DNO_RELU fails (as it should)" "$r"
+# job phase profile: DMA throughput (scratchpad takes one 64-bit beat per cycle), and its negative control
+sh scripts/run_tb.sh profile_tb >/dev/null 2>&1
+check "profile_tb: DMA < 2 cycles per beat, dense and 2:4" "$(grep -q 'PROFILE RESULT: PASS' results/profile_tb.log && echo PASS || echo FAIL)"
+DEFS="-DSPAD_SERIAL_WRITE" sh scripts/run_tb.sh profile_tb >/dev/null 2>&1
+r=$(grep -q "PROFILE RESULT: PASS" results/profile_tb.log && echo FAIL || echo PASS)
+check "  neg. control -DSPAD_SERIAL_WRITE fails (as it should)" "$r"
 
 printf -- '----\npassed: %s   failed: %s   (%ss)\n' $ok $bad $(( $(date +%s) - t0 )) | tee -a "$OUT"
 [ "$bad" = 0 ]

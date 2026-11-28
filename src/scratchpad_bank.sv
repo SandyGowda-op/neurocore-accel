@@ -26,6 +26,10 @@ module scratchpad_bank #(
     input  logic                    dma_we,
     input  logic [ADDR_WIDTH-1:0]   dma_addr,
     input  logic [DATA_WIDTH-1:0]   dma_wdata,
+    // Optional: write a 64-bit DMA beat in one cycle (dma_wdata -> even word
+    // dma_addr, dma_wdata_hi -> odd word dma_addr+1). Unconnected = old behaviour.
+    input  logic                    dma_pair,
+    input  logic [DATA_WIDTH-1:0]   dma_wdata_hi,
     output logic [DATA_WIDTH-1:0]   dma_rdata,
 
     //==========================
@@ -58,100 +62,80 @@ module scratchpad_bank #(
     // Memory Array
     //==========================================================================
 
+    // Storage is split into an even-word and an odd-word half, each with the
+    // usual two ports (DMA, compute). A 64-bit DMA beat always covers one even
+    // and the following odd word, so both halves are written in the same cycle
+    // without a third write port.
+    localparam int HDEPTH = (DEPTH + 1) / 2;
     (* ram_style = "block" *)
-    logic [DATA_WIDTH-1:0] mem [0:DEPTH-1];
-
-    //==========================================================================
-    // Output Pipeline Registers
-    //==========================================================================
+    logic [DATA_WIDTH-1:0] mem_e [0:HDEPTH-1];
+    (* ram_style = "block" *)
+    logic [DATA_WIDTH-1:0] mem_o [0:HDEPTH-1];
 
     logic [DATA_WIDTH-1:0] dma_rdata_stage1;
     logic [DATA_WIDTH-1:0] dma_rdata_stage2;
-
     logic [DATA_WIDTH-1:0] compute_rdata_stage1;
     logic [DATA_WIDTH-1:0] compute_rdata_stage2;
 
+    wire                  dma_odd = dma_addr[0];
+    wire [ADDR_WIDTH-1:0] dma_idx = dma_addr >> 1;
+    wire                  dma_is_pair = (dma_pair === 1'b1);
+    wire                  cmp_odd = compute_addr[0];
+    wire [ADDR_WIDTH-1:0] cmp_idx = compute_addr >> 1;
 
-    //==============================================================================
-// DMA Port
-//==============================================================================
+    // testbench access (preload / inspect by word address)
+    task automatic poke(input integer a, input logic [DATA_WIDTH-1:0] v);
+        if (a % 2) mem_o[a / 2] = v; else mem_e[a / 2] = v;
+    endtask
+    function automatic logic [DATA_WIDTH-1:0] peek(input integer a);
+        peek = (a % 2) ? mem_o[a / 2] : mem_e[a / 2];
+    endfunction
 
 always_ff @(posedge clk) begin
-
     if (rst) begin
-
         dma_rdata_stage1 <= '0;
         dma_rdata_stage2 <= '0;
-
     end
     else begin
-
-        //--------------------------------------------------------------
-        // Advance output pipeline
-        //--------------------------------------------------------------
-
         dma_rdata_stage2 <= dma_rdata_stage1;
-
-        //--------------------------------------------------------------
-        // DMA Access
-        //--------------------------------------------------------------
-
         if (dma_en) begin
-
-            // READ_FIRST behavior
-            dma_rdata_stage1 <= mem[dma_addr];
-
-
-            if (dma_we)
-                mem[dma_addr] <= dma_wdata;
-
+            dma_rdata_stage1 <= dma_odd ? mem_o[dma_idx] : mem_e[dma_idx];
+            if (dma_we) begin
+                if (dma_is_pair) begin
+                    mem_e[dma_idx] <= dma_wdata;
+                    mem_o[dma_idx] <= dma_wdata_hi;
+                end
+                else if (dma_odd)
+                    mem_o[dma_idx] <= dma_wdata;
+                else
+                    mem_e[dma_idx] <= dma_wdata;
+            end
         end
-
     end
-
 end
-
-//==============================================================================
-// Compute Port
-//==============================================================================
 
 always_ff @(posedge clk) begin
-
     if (rst) begin
-
         compute_rdata_stage1 <= '0;
         compute_rdata_stage2 <= '0;
-
     end
     else begin
-
-        //--------------------------------------------------------------
-        // Advance output pipeline
-        //--------------------------------------------------------------
-
         compute_rdata_stage2 <= compute_rdata_stage1;
-
-        //--------------------------------------------------------------
-        // Compute Access
-        //--------------------------------------------------------------
-
         if (compute_en) begin
-
-            // READ_FIRST behavior
-            compute_rdata_stage1 <= mem[compute_addr];
-
-            if (compute_we)
-                mem[compute_addr] <= compute_wdata;
-
+            compute_rdata_stage1 <= cmp_odd ? mem_o[cmp_idx] : mem_e[cmp_idx];
+            if (compute_we) begin
+                if (cmp_odd) mem_o[cmp_idx] <= compute_wdata;
+                else         mem_e[cmp_idx] <= compute_wdata;
+            end
         end
-
     end
-
 end
 
-//==============================================================================
-// Output Assignments
-//==============================================================================
+`ifndef SYNTHESIS
+    always @(posedge clk)
+        if (!rst && dma_en && dma_we && dma_is_pair && dma_odd)
+            $display("[%0t] scratchpad_bank: pair write to odd address %0d (must be even)", $time, dma_addr);
+`endif
 
 assign dma_rdata     = dma_rdata_stage2;
 assign compute_rdata = compute_rdata_stage2;

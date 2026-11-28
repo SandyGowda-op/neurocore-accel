@@ -182,6 +182,16 @@ output logic [31:0] debug_compute_output_count,
     logic                        dma_we;
     logic [SPAD_ADDR_WIDTH-1:0]  dma_addr;
     logic [31:0]                 dma_wdata;
+    logic                        dma_pair;
+    logic [31:0]                 dma_wdata_hi;
+
+    // DMA beat written in one cycle (even/odd bank halves). -DSPAD_SERIAL_WRITE
+    // restores the old 3-cycle-per-beat path (performance negative control).
+`ifdef SPAD_SERIAL_WRITE
+    localparam bit SPAD_PAIR = 1'b0;
+`else
+    localparam bit SPAD_PAIR = 1'b1;
+`endif
 
     //==========================================================================
     // Scratchpad Bank Read Data
@@ -496,7 +506,8 @@ compute_controller_pipelined #(
     scratchpad_controller #(
         .DMA_DATA_WIDTH  (64),
         .SPAD_DATA_WIDTH (32),
-        .SPAD_ADDR_WIDTH (SPAD_ADDR_WIDTH)
+        .SPAD_ADDR_WIDTH (SPAD_ADDR_WIDTH),
+        .PAIR_WRITE      (SPAD_PAIR)
     ) u_scratchpad_controller (
 
         .clk              (clk),
@@ -515,7 +526,9 @@ compute_controller_pipelined #(
         .spad_en          (dma_en),
         .spad_we          (dma_we),
         .spad_addr        (dma_addr),
-        .spad_wdata       (dma_wdata)
+        .spad_wdata       (dma_wdata),
+        .spad_pair        (dma_pair),
+        .spad_wdata_hi    (dma_wdata_hi)
     );
 
     //==========================================================================
@@ -537,6 +550,8 @@ compute_controller_pipelined #(
         .dma_we       (dma_we),
         .dma_addr     (dma_addr),
         .dma_wdata    (dma_wdata),
+        .dma_pair     (dma_pair),
+        .dma_wdata_hi (dma_wdata_hi),
         .dma_rdata    (dma_rdata_a),
 
         // Compute port unused in Milestone 1
@@ -568,6 +583,8 @@ compute_controller_pipelined #(
         .dma_we       (dma_we),
         .dma_addr     (dma_addr),
         .dma_wdata    (dma_wdata),
+        .dma_pair     (dma_pair),
+        .dma_wdata_hi (dma_wdata_hi),
         .dma_rdata    (dma_rdata_b),
 
         // Compute port unused in Milestone 1
@@ -604,6 +621,8 @@ compute_controller_pipelined #(
         .dma_we       (dma_we),
         .dma_addr     (dma_addr),
         .dma_wdata    (dma_wdata),
+        .dma_pair     (dma_pair),
+        .dma_wdata_hi (dma_wdata_hi),
         .dma_rdata    (dma_rdata_c),
 
         // Compute port unused in Milestone 1

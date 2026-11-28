@@ -339,13 +339,13 @@ module compute_controller_tb;
                     // Bank A
                     //------------------------------------------------------
 
-                    bank_a.mem[(r*N)+c] = A[r][c];
+                    bank_a.poke((r*N)+c, A[r][c]);
 
                     //------------------------------------------------------
                     // Bank B
                     //------------------------------------------------------
 
-                    bank_b.mem[(r*N)+c] = B[r][c];
+                    bank_b.poke((r*N)+c, B[r][c]);
 
                 end
 
@@ -563,11 +563,11 @@ end
         calculate_golden();
         load_scratchpads();
 
-        $display("TB CHECK: A[0][0] mem=%0d", $signed(bank_a.mem[0]));
-        $display("TB CHECK: A[0][1] mem=%0d", $signed(bank_a.mem[1]));
-        $display("TB CHECK: A[1][0] mem=%0d", $signed(bank_a.mem[8]));
-        $display("TB CHECK: B[0][0] mem=%0d", $signed(bank_b.mem[0]));
-        $display("TB CHECK: B[1][0] mem=%0d", $signed(bank_b.mem[8]));
+        $display("TB CHECK: A[0][0] mem=%0d", $signed(bank_a.peek(0)));
+        $display("TB CHECK: A[0][1] mem=%0d", $signed(bank_a.peek(1)));
+        $display("TB CHECK: A[1][0] mem=%0d", $signed(bank_a.peek(8)));
+        $display("TB CHECK: B[0][0] mem=%0d", $signed(bank_b.peek(0)));
+        $display("TB CHECK: B[1][0] mem=%0d", $signed(bank_b.peek(8)));
 
         
 
