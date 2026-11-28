@@ -121,7 +121,8 @@ so they are kept out of the regression (see `STALE.md`).
 ```sh
 sh scripts/run_all.sh                       # needs iverilog >= 12, python3
 sh scripts/run_tb.sh accelerator_top_tb     # one testbench
-sh scripts/synth_nangate.sh accelerator_top 10   # Yosys+slang, Nangate45 .lib, OpenSTA
+sh scripts/synth_nangate.sh accelerator_top 10   # Yosys+slang, Nangate45 .lib, OpenSTA: 232,321 µm²
+BUFFER=1 sh scripts/synth_nangate.sh accelerator_top 10   # with load buffering: 243,460 µm², ≈217 MHz pre-layout
 ```
 
 ## Layout
