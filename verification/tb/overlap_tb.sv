@@ -9,17 +9,17 @@
 //                    read-after-write-back guard must hold it.
 //     pair "tail"  : dense only. Operand A starts at the LAST row of dst (row 0
 //                    of A = row 7 of C0; rows 1-7 = known words after dst). The
-//                    DMA reads that row right away, while the write-back is
-//                    still on row 2 or 3: without the guard it gets the stale
-//                    words. (In the "chain" pair the DMA reaches each row of dst
-//                    after the write-back has written it, so that pair passes
-//                    even unguarded with today's DMA timing.)
+//                    DMA reads that row right away. Without the guard both
+//                    dependent pairs read stale words (with double-buffered
+//                    operands the 2nd job loads before the 1st has computed).
 //     pair "indep" : C0 = A0 x B0 -> dst, then C2 = A1 x B0 -> dst2. No shared
 //                    data: the guard must not stall, and the pair must take
 //                    fewer cycles than the two jobs run one at a time.
 //   Also checked: accel_full while a job is queued, accel_idle only at the end,
 //   one all_done per job.
-//   Negative control: -DNO_WB_RAW_GUARD -> the chained result must be wrong.
+//   With double-buffered operands the pair must save >= 150 cycles.
+//   Negative controls: -DNO_WB_RAW_GUARD -> the chained result must be wrong;
+//   -DSINGLE_OPERAND_BUFFER -> the saving check must fail.
 //   +SEED=<n> picks the random operands (default 1).
 //==============================================================================
 `timescale 1ns/1ps
@@ -279,7 +279,13 @@ module overlap_tb;
         if (raw_wait != 0) begin errors++; $display("  [FAIL] %s indep: guard stalled with no shared data", tag); end
         $display("  cycles: one at a time %0d + %0d = %0d | back-to-back %0d (saves %0d)",
                  one0, one2, one0 + one2, pair_cycles, one0 + one2 - pair_cycles);
-        if (pair_cycles >= one0 + one2) begin errors++; $display("  [FAIL] %s: no overlap", tag); end
+                if (pair_cycles >= one0 + one2) begin errors++; $display("  [FAIL] %s: no overlap", tag); end
+        // double-buffered operands: the 2nd job's fetch + DMA (over 100 cycles)
+        // hide behind the 1st job's compute, on top of the write-back
+        if (one0 + one2 - pair_cycles < 150) begin
+            errors++; $display("  [FAIL] %s: pair saves %0d cycles (needs >= 150: operands not double-buffered?)",
+                               tag, one0 + one2 - pair_cycles);
+        end
     endtask
 
     initial begin

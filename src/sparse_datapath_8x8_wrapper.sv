@@ -100,7 +100,9 @@ module sparse_datapath_8x8_wrapper #(
     // Sparse Compute Control
     //--------------------------------------------------------------------------
 
-    input  logic compute_start,
+        input  logic compute_start,
+    input  logic load_buf,          // operand register set the DMA capture writes
+    input  logic comp_buf,          // operand register set the compute reads
 
     output logic compute_busy,
     output logic compute_done,
@@ -175,12 +177,10 @@ module sparse_datapath_8x8_wrapper #(
 
         else begin
 
-            if (transfer_done)
-                transfer_complete_latched <= 1'b1;
-
-            if (compute_start &&
-                transfer_complete_latched)
-                transfer_complete_latched <= 1'b0;
+                        // set by a transfer, cleared when a compute consumes it; a new
+            // transfer finishing in the same cycle wins
+            transfer_complete_latched <=
+                transfer_done || (transfer_complete_latched && !compute_start);
 
         end
 
@@ -539,11 +539,26 @@ module sparse_datapath_8x8_wrapper #(
     // Captured Sparse Operands
     //==========================================================================
 
+        // Two operand sets (double buffering): the DMA of the next job captures
+    // into set load_buf while the compute reads set comp_buf. The compute
+    // engine sees the selected set through sparse_a / dense_b / sparse_metadata.
+    logic signed [31:0] op_a [0:1][0:7][0:3];
+    logic signed [31:0] op_b [0:1][0:7][0:7];
+    logic [2:0]         op_m [0:1][0:7][0:1];
+
     logic signed [31:0] sparse_a [0:7][0:3];
 
     logic signed [31:0] dense_b [0:7][0:7];
 
     logic [2:0] sparse_metadata [0:7][0:1];
+
+    always_comb begin
+        for (int rr = 0; rr < 8; rr++) begin
+            for (int cc = 0; cc < 4; cc++) sparse_a[rr][cc] = op_a[comp_buf][rr][cc];
+            for (int cc = 0; cc < 8; cc++) dense_b[rr][cc]  = op_b[comp_buf][rr][cc];
+            for (int cc = 0; cc < 2; cc++) sparse_metadata[rr][cc] = op_m[comp_buf][rr][cc];
+        end
+    end
 
     //==========================================================================
     // Sparse Read FSM
@@ -621,31 +636,32 @@ module sparse_datapath_8x8_wrapper #(
             read_state <= READ_IDLE;
             read_index <= 6'd0;
             drain_cnt  <= 1'b0;
-            for (r = 0; r < 8; r = r + 1) begin
-                for (c = 0; c < 4; c = c + 1) sparse_a[r][c] <= '0;
-                for (c = 0; c < 8; c = c + 1) dense_b[r][c] <= '0;
-                for (c = 0; c < 2; c = c + 1) sparse_metadata[r][c] <= '0;
-            end
+                        for (int bf = 0; bf < 2; bf++)
+                for (r = 0; r < 8; r = r + 1) begin
+                    for (c = 0; c < 4; c = c + 1) op_a[bf][r][c] <= '0;
+                    for (c = 0; c < 8; c = c + 1) op_b[bf][r][c] <= '0;
+                    for (c = 0; c < 2; c = c + 1) op_m[bf][r][c] <= '0;
+                end
         end
         else begin
             // data capture, two cycles after each request
-            if (va2) sparse_a[ix2[4:2]][ix2[1:0]]          <= sparse_a_rdata;
-            if (vb2) dense_b[ix2[5:3]][ix2[2:0]]           <= sparse_b_rdata;
-            if (vm2) sparse_metadata[ix2[3:1]][ix2[0]]     <= sparse_metadata_rdata[2:0];
+                        if (va2) op_a[comp_buf][ix2[4:2]][ix2[1:0]]    <= sparse_a_rdata;
+            if (vb2) op_b[comp_buf][ix2[5:3]][ix2[2:0]]    <= sparse_b_rdata;
+            if (vm2) op_m[comp_buf][ix2[3:1]][ix2[0]]      <= sparse_metadata_rdata[2:0];
 
             `ifndef SPARSE_READBACK
             if (cap_we) begin
                 case (cap_bk)
-                    2'd0: if (cap_a0 < 32) sparse_a[cap_a0[4:2]][cap_a0[1:0]] <= scratchpad_dma_wdata;
-                    2'd1: dense_b[cap_a0[5:3]][cap_a0[2:0]] <= scratchpad_dma_wdata;
-                    2'd2: if (cap_a0 < 16) sparse_metadata[cap_a0[3:1]][cap_a0[0]] <= scratchpad_dma_wdata[2:0];
+                    2'd0: if (cap_a0 < 32) op_a[load_buf][cap_a0[4:2]][cap_a0[1:0]] <= scratchpad_dma_wdata;
+                    2'd1: op_b[load_buf][cap_a0[5:3]][cap_a0[2:0]] <= scratchpad_dma_wdata;
+                    2'd2: if (cap_a0 < 16) op_m[load_buf][cap_a0[3:1]][cap_a0[0]] <= scratchpad_dma_wdata[2:0];
                     default: ;
                 endcase
                 if (cap_two) begin
                     case (cap_bk)
-                        2'd0: if (cap_a1 < 32) sparse_a[cap_a1[4:2]][cap_a1[1:0]] <= scratchpad_dma_wdata_hi;
-                        2'd1: dense_b[cap_a1[5:3]][cap_a1[2:0]] <= scratchpad_dma_wdata_hi;
-                        2'd2: if (cap_a1 < 16) sparse_metadata[cap_a1[3:1]][cap_a1[0]] <= scratchpad_dma_wdata_hi[2:0];
+                        2'd0: if (cap_a1 < 32) op_a[load_buf][cap_a1[4:2]][cap_a1[1:0]] <= scratchpad_dma_wdata_hi;
+                        2'd1: op_b[load_buf][cap_a1[5:3]][cap_a1[2:0]] <= scratchpad_dma_wdata_hi;
+                        2'd2: if (cap_a1 < 16) op_m[load_buf][cap_a1[3:1]][cap_a1[0]] <= scratchpad_dma_wdata_hi[2:0];
                         default: ;
                     endcase
                 end

@@ -69,6 +69,8 @@ module sparse_subsystem_8x8 #(
     .mem_rlast(mem_rlast),
 
     .compute_start(compute_start),
+    .load_buf(1'b0),
+    .comp_buf(1'b0),
     .compute_busy(compute_busy),
     .compute_done(compute_done),
     .compute_result(compute_result),

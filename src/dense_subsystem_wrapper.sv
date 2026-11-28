@@ -57,7 +57,10 @@ module dense_subsystem_wrapper #(
     // Descriptor Interface
     //==========================================================================
 
-    input  logic       start,
+        input  logic       start,       // load the next job's operands (only when load_ready)
+    input  logic       go,          // start the compute of the oldest loaded job
+    output logic       load_ready,
+    output logic       loaded,
     input descriptor_t descriptor,
 
     output logic       dense_done,
@@ -180,7 +183,13 @@ output logic [31:0] debug_compute_output_count,
     logic [1:0]                  dma_bank_sel;
     logic                        dma_en;
     logic                        dma_we;
-    logic [SPAD_ADDR_WIDTH-1:0]  dma_addr;
+        logic [SPAD_ADDR_WIDTH-1:0]  dma_addr;
+    // Operand banks A and B hold two tiles (double buffering): the buffer
+    // bit selects the upper or lower 64 words.
+    localparam int BANK_AW    = SPAD_ADDR_WIDTH + 1;
+    localparam int BANK_DEPTH = 2 * SPAD_DEPTH;
+    logic                        load_buf, comp_buf;
+    wire  [BANK_AW-1:0]          dma_addr_buf = {load_buf, dma_addr};
     logic [31:0]                 dma_wdata;
     logic                        dma_pair;
     logic [31:0]                 dma_wdata_hi;
@@ -230,11 +239,11 @@ logic signed [63:0]           compute_result_data;
     //==========================================================================
 
     logic                         compute_spad_a_en;
-    logic [SPAD_ADDR_WIDTH-1:0]   compute_spad_a_addr;
+    logic [BANK_AW-1:0]           compute_spad_a_addr;
     logic [DATA_WIDTH-1:0]        compute_spad_a_rdata;
 
     logic                         compute_spad_b_en;
-    logic [SPAD_ADDR_WIDTH-1:0]   compute_spad_b_addr;
+    logic [BANK_AW-1:0]           compute_spad_b_addr;
     logic [DATA_WIDTH-1:0]        compute_spad_b_rdata;
 
     logic [31:0] compute_cycle_count;
@@ -252,7 +261,12 @@ logic [31:0] compute_output_count;
         .clk               (clk),
         .rst_n             (~rst),
 
-        .start             (start),
+                .start             (start),
+        .go                (go),
+        .load_ready        (load_ready),
+        .loaded            (loaded),
+        .load_buf          (load_buf),
+        .comp_buf          (comp_buf),
         .descriptor        (descriptor),
 
         .dense_done        (dense_done),
@@ -305,7 +319,7 @@ logic [31:0] compute_output_count;
 compute_controller_pipelined #(
     .DATA_WIDTH (DATA_WIDTH),
     .ACC_WIDTH  (64),
-    .ADDR_WIDTH (SPAD_ADDR_WIDTH)
+        .ADDR_WIDTH (BANK_AW)
 ) u_compute_controller (
 
     .clk (clk),
@@ -317,8 +331,8 @@ compute_controller_pipelined #(
 
     .start        (compute_start),
 
-    .base_addr_a  ('0),
-    .base_addr_b  ('0),
+        .base_addr_a  ({comp_buf, {SPAD_ADDR_WIDTH{1'b0}}}),
+        .base_addr_b  ({comp_buf, {SPAD_ADDR_WIDTH{1'b0}}}),
 
     .stride_a     (16'd8),
     .stride_b     (16'd8),
@@ -538,8 +552,8 @@ compute_controller_pipelined #(
     scratchpad_bank #(
         .DATA_WIDTH (DATA_WIDTH),
         .MATRIX_DIM (8),
-        .DEPTH      (SPAD_DEPTH),
-        .ADDR_WIDTH (SPAD_ADDR_WIDTH)
+        .DEPTH      (BANK_DEPTH),
+        .ADDR_WIDTH (BANK_AW)
     ) u_scratchpad_bank_a (
 
         .clk          (clk),
@@ -548,7 +562,7 @@ compute_controller_pipelined #(
         // DMA port
         .dma_en       (dma_en && (dma_bank_sel == 2'b00)),
         .dma_we       (dma_we),
-        .dma_addr     (dma_addr),
+        .dma_addr     (dma_addr_buf),
         .dma_wdata    (dma_wdata),
         .dma_pair     (dma_pair),
         .dma_wdata_hi (dma_wdata_hi),
@@ -571,8 +585,8 @@ compute_controller_pipelined #(
     scratchpad_bank #(
         .DATA_WIDTH (DATA_WIDTH),
         .MATRIX_DIM (8),
-        .DEPTH      (SPAD_DEPTH),
-        .ADDR_WIDTH (SPAD_ADDR_WIDTH)
+        .DEPTH      (BANK_DEPTH),
+        .ADDR_WIDTH (BANK_AW)
     ) u_scratchpad_bank_b (
 
         .clk          (clk),
@@ -581,7 +595,7 @@ compute_controller_pipelined #(
         // DMA port
         .dma_en       (dma_en && (dma_bank_sel == 2'b01)),
         .dma_we       (dma_we),
-        .dma_addr     (dma_addr),
+        .dma_addr     (dma_addr_buf),
         .dma_wdata    (dma_wdata),
         .dma_pair     (dma_pair),
         .dma_wdata_hi (dma_wdata_hi),

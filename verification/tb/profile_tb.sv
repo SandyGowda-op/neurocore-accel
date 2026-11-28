@@ -186,25 +186,22 @@ module profile_tb;
     always @(posedge clk) if (profiling) begin
         if (dut.u_scheduler_engine.u_dense_subsystem.mem_rvalid === 1'b1 ||
             dut.u_scheduler_engine.u_sparse_subsystem.mem_rvalid === 1'b1) beats = beats + 1;
-        if (st == 3'd0)      prof[P_FETCH]    = prof[P_FETCH] + 1;       // IDLE: descriptor fetch / validate
-        else if (st == 3'd1 || st == 3'd2) prof[P_DISPATCH] = prof[P_DISPATCH] + 1;
-        else if (st == 3'd3) begin                                           // WAIT: inside a subsystem
-            if (fetch_busy) prof[P_FETCH] = prof[P_FETCH] + 1;
-            else if (dut.u_scheduler_engine.job_is_sparse) begin
-                case (dut.u_scheduler_engine.u_sparse_subsystem.seq_state)
-                    1, 2: prof[P_XFER] = prof[P_XFER] + 1;
-                    4:    prof[P_COMPUTE] = prof[P_COMPUTE] + 1;
-                    default: begin prof[P_SEQ] = prof[P_SEQ] + 1; sq[dut.u_scheduler_engine.u_sparse_subsystem.seq_state] = sq[dut.u_scheduler_engine.u_sparse_subsystem.seq_state] + 1; end
-                endcase
+        // One job at a time: load stage (scheduler states), then the compute
+        // stage (c_valid), then the background write-back.
+        if (fetch_busy)                         prof[P_FETCH]    = prof[P_FETCH] + 1;   // descriptor fetch / validate
+        else if (st == 3'd1 || st == 3'd2)      prof[P_DISPATCH] = prof[P_DISPATCH] + 1;
+        else if (st == 3'd3)                    prof[P_XFER]     = prof[P_XFER] + 1;     // load: DMA into a buffer
+        else if (dut.u_scheduler_engine.c_valid && !dut.u_scheduler_engine.c_finished) begin
+            if (dut.u_scheduler_engine.c_sparse) begin
+                if (dut.u_scheduler_engine.u_sparse_subsystem.cstate == 2) prof[P_COMPUTE] = prof[P_COMPUTE] + 1;
+                else begin prof[P_SEQ] = prof[P_SEQ] + 1; sq[dut.u_scheduler_engine.u_sparse_subsystem.cstate] = sq[dut.u_scheduler_engine.u_sparse_subsystem.cstate] + 1; end
             end else begin
-                case (dut.u_scheduler_engine.u_dense_subsystem.u_dense_scheduler.state)
-                    2, 3, 4: prof[P_XFER] = prof[P_XFER] + 1;
-                    6:       prof[P_COMPUTE] = prof[P_COMPUTE] + 1;
-                    default: prof[P_SEQ] = prof[P_SEQ] + 1;
-                endcase
+                if (dut.u_scheduler_engine.u_dense_subsystem.u_dense_scheduler.comp_busy_q) prof[P_COMPUTE] = prof[P_COMPUTE] + 1;
+                else prof[P_SEQ] = prof[P_SEQ] + 1;
             end
         end
-        else if (dut.u_scheduler_engine.wb_active) prof[P_WB] = prof[P_WB] + 1;
+        else if (st == 3'd4 || st == 3'd6)      prof[P_SEQ]      = prof[P_SEQ] + 1;      // hand-off to the compute stage
+        else if (dut.u_scheduler_engine.wb_active) prof[P_WB]    = prof[P_WB] + 1;
         else prof[P_DONE] = prof[P_DONE] + 1;
     end
 
@@ -225,7 +222,7 @@ module profile_tb;
         $display("PROFILE %-6s total %4d | fetch+validate %3d | dispatch %2d | DMA transfer %3d (%0d beats of 8 B) | compute %3d | sequencing %2d | write-back %2d | completion %2d",
                  what, tot, prof[P_FETCH], prof[P_DISPATCH], prof[P_XFER], beats, prof[P_COMPUTE], prof[P_SEQ], prof[P_WB], prof[P_DONE]);
         if (what == "dense") $display("  dense transfer engine: IDLE %0d REQUEST %0d WAIT_ACCEPT %0d WAIT_DATA %0d COMPLETE %0d", te[0], te[1], te[2], te[3], te[4]);
-        $display("  sparse sequencer states in 'sequencing': IDLE %0d ISSUE %0d WAIT_XFER %0d START_COMPUTE %0d WAIT_COMPUTE %0d DONE %0d", sq[0], sq[1], sq[2], sq[3], sq[4], sq[5]);
+        $display("  sparse compute-side states in 'sequencing': C_IDLE %0d C_START %0d C_DONE %0d", sq[0], sq[1], sq[3]);
         repeat (3) @(posedge clk);
     endtask
 

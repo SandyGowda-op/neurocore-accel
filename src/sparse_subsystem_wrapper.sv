@@ -79,7 +79,10 @@ module sparse_subsystem_wrapper #(
     // Descriptor Interface
     //==========================================================================
 
-    input  logic        start,
+        input  logic        start,      // load the next job's operands (only when load_ready)
+    input  logic        go,         // start the compute of the oldest loaded job
+    output logic        load_ready, // a load may start: loader idle and a buffer free
+    output logic        loaded,     // pulse: a job's operands are in their buffer
     input  descriptor_t descriptor,
 
     output logic sparse_done,
@@ -179,108 +182,79 @@ module sparse_subsystem_wrapper #(
     // State Register
     //--------------------------------------------------------------------------
 
-    always_ff @(posedge clk) begin
+    // Load and compute are separate so the next job's DMA can run while the
+    // current job computes. Operand buffers: NBUF = 2, or 1 with
+    // -DSINGLE_OPERAND_BUFFER, or with -DSPARSE_READBACK (whose single
+    // scratchpad copy is read back at compute start).
+`ifdef SINGLE_OPERAND_BUFFER
+    localparam int NBUF = 1;
+`elsif SPARSE_READBACK
+    localparam int NBUF = 1;
+`else
+    localparam int NBUF = 2;
+`endif
+    logic       lbuf, cbuf;              // buffer being loaded / next to compute
+    logic [1:0] full;                    // buffer holds operands not yet computed
+    logic       go_pend;
 
+    always_ff @(posedge clk) begin
         if (rst)
             seq_state <= SEQ_IDLE;
         else
             seq_state <= seq_next;
-
     end
 
-    //--------------------------------------------------------------------------
-    // Held Request Register
-    //
-    // Captured once at the moment `start` is seen, so it stays stable
-    // across the whole transfer/compute sequence even if `descriptor`
-    // changes afterward.
-    //--------------------------------------------------------------------------
-
     always_ff @(posedge clk) begin
-
         if (rst)
             sparse_tile_request_held <= '0;
         else if (seq_state == SEQ_IDLE && start)
             sparse_tile_request_held <= generated_request;
-
     end
 
-    //--------------------------------------------------------------------------
-    // Next-State Logic
-    //--------------------------------------------------------------------------
-
+    // load side: SEQ_IDLE -> SEQ_ISSUE_REQUEST -> SEQ_WAIT_TRANSFER -> SEQ_IDLE
     always_comb begin
-
         seq_next = seq_state;
-
         case (seq_state)
-
-            SEQ_IDLE:
-                if (start)
-                    seq_next = SEQ_ISSUE_REQUEST;
-
-            SEQ_ISSUE_REQUEST:
-                if (sparse_tile_request_ready)
-                    seq_next = SEQ_WAIT_TRANSFER;
-
-            SEQ_WAIT_TRANSFER:
-                if (transfer_done)
-                    seq_next = SEQ_START_COMPUTE;
-
-            // Hold compute_start until compute_busy actually rises, rather
-            // than a fixed cycle count -- see header note on why. This
-            // guarantees compute_start is seen high on whatever edge
-            // sparse_datapath_8x8_wrapper's internal transfer_complete_latched
-            // finally settles, however many cycles that trails transfer_done
-            // by, instead of gambling on it happening within N cycles.
-            SEQ_START_COMPUTE:
-                if (compute_busy)
-                    seq_next = SEQ_WAIT_COMPUTE;
-
-            SEQ_WAIT_COMPUTE:
-                if (compute_done)
-                    seq_next = SEQ_DONE;
-
-            SEQ_DONE:
-                seq_next = SEQ_IDLE;
-
-            default:
-                seq_next = SEQ_IDLE;
-
+            SEQ_IDLE:          if (start) seq_next = SEQ_ISSUE_REQUEST;
+            SEQ_ISSUE_REQUEST: if (sparse_tile_request_ready) seq_next = SEQ_WAIT_TRANSFER;
+            SEQ_WAIT_TRANSFER: if (transfer_done) seq_next = SEQ_IDLE;
+            default:           seq_next = SEQ_IDLE;
         endcase
+    end
+    assign loaded     = (seq_state == SEQ_WAIT_TRANSFER) && transfer_done;
+    assign load_ready = (seq_state == SEQ_IDLE) && !full[lbuf];
 
+    // compute side: one job at a time, in load order, each released by `go`
+    typedef enum logic [1:0] { C_IDLE, C_START, C_WAIT, C_DONE } cstate_t;
+    cstate_t cstate;
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            cstate <= C_IDLE; lbuf <= 1'b0; cbuf <= 1'b0; full <= 2'b00; go_pend <= 1'b0;
+        end else begin
+            if (go) go_pend <= 1'b1;
+            if (loaded) begin
+                full[lbuf] <= 1'b1;
+                if (NBUF == 2) lbuf <= ~lbuf;
+            end
+            case (cstate)
+                C_IDLE: if (full[cbuf] && (go_pend || go)) begin cstate <= C_START; go_pend <= 1'b0; end
+                // hold compute_start until compute_busy rises
+                C_START: if (compute_busy) cstate <= C_WAIT;
+                C_WAIT: if (compute_done) begin
+                    cstate <= C_DONE;
+                    full[cbuf] <= 1'b0;
+                    if (NBUF == 2) cbuf <= ~cbuf;
+                end
+                default: cstate <= C_IDLE;
+            endcase
+        end
     end
 
-    //--------------------------------------------------------------------------
-    // Output Logic
-    //--------------------------------------------------------------------------
-
-    // compute_start is held HIGH for the entire SEQ_START_COMPUTE state,
-    // which only ends once compute_busy actually rises (see next-state
-    // logic above) -- not for a fixed number of cycles.
-    //
-    // sparse_datapath_8x8_wrapper's internal transfer_complete_latched can
-    // trail transfer_done by an unknown number of cycles, and compute_start
-    // must be seen high on the exact edge that latch is set (the original
-    // hand-driven testbench documents this requirement explicitly). A fixed
-    // 2-cycle hold gambled that the latch always settles within 2 cycles --
-    // it passed in one Icarus build and failed differently in another
-    // (OSS CAD Suite's bundled build), producing a genuine timing race:
-    // rows that happened to read metadata/A before the latch caught up came
-    // out wrong while others were fine, which is exactly the intermittent,
-    // partial-row corruption pattern that surfaced. Holding until
-    // compute_busy confirms acceptance removes the guess entirely.
     always_comb begin
-
         sparse_tile_request_valid = (seq_state == SEQ_ISSUE_REQUEST);
-        compute_start              = (seq_state == SEQ_START_COMPUTE);
-        sparse_done                = (seq_state == SEQ_DONE);
-
+        compute_start              = (cstate == C_START);
+        sparse_done                = (cstate == C_DONE);
     end
-
-    //==========================================================================
-    // Sparse Datapath (already verified -- unmodified black box)
-    //==========================================================================
 
     logic        mem_req_valid;
     logic        mem_req_ready;
@@ -317,7 +291,9 @@ module sparse_subsystem_wrapper #(
         .mem_rdata  (mem_rdata),
         .mem_rlast  (mem_rlast),
 
-        .compute_start (compute_start),
+                .compute_start (compute_start),
+        .load_buf      (lbuf),
+        .comp_buf      (cbuf),
         .compute_busy  (compute_busy),
         .compute_done  (compute_done),
 

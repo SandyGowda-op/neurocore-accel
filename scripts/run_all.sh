@@ -74,6 +74,9 @@ check "overlap_tb (5 seeds, queued pairs, dense + sparse)" "$([ "$n" = 5 ] && ec
 DEFS="-DNO_WB_RAW_GUARD" sh scripts/run_tb.sh overlap_tb >/dev/null 2>&1
 r=$(grep -q "OVERLAP: PASS" results/overlap_tb.log && echo FAIL || echo PASS)
 check "  neg. control -DNO_WB_RAW_GUARD fails (as it should)" "$r"
+DEFS="-DSINGLE_OPERAND_BUFFER" sh scripts/run_tb.sh overlap_tb >/dev/null 2>&1
+r=$(grep -q "OVERLAP: PASS" results/overlap_tb.log && echo FAIL || echo PASS)
+check "  neg. control -DSINGLE_OPERAND_BUFFER fails (as it should)" "$r"
 # job phase profile: DMA throughput (scratchpad takes one 64-bit beat per cycle), and its negative control
 sh scripts/run_tb.sh profile_tb >/dev/null 2>&1
 check "profile_tb: DMA < 2 cycles/beat, start-up <= 8 cycles" "$(grep -q 'PROFILE RESULT: PASS' results/profile_tb.log && echo PASS || echo FAIL)"

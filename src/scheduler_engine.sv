@@ -119,8 +119,8 @@ typedef enum logic [2:0]
 
     SCHED_ERROR,
 
-    // FLAG_WRITEBACK: copy the 64 results to memory at dst_addr, one per cycle
-    SCHED_WRITEBACK
+        // operands loaded: wait for the compute stage, then release the job to it
+    SCHED_HANDOFF
 
 } scheduler_state_t;
 
@@ -140,6 +140,7 @@ scheduler_mode_t active_scheduler;
 //----------------------------------------------------------
 
 logic dense_start;
+logic dense_go, dense_load_ready, dense_loaded;
 
 logic dense_busy;
 
@@ -152,6 +153,7 @@ logic dense_error;
 //----------------------------------------------------------
 
 logic sparse_start;
+logic sparse_go, sparse_load_ready, sparse_loaded;
 
 logic sparse_busy;
 
@@ -190,6 +192,16 @@ logic [31:0] wb_strideC;
 logic [7:0]  wb_bpe;
 logic        wb_acc, wb_relu, wb_sparse;
 logic        wb_raw_hazard;     // next job would read what the write-back is still writing
+// Compute stage (double buffering): the job whose operands are loaded and that
+// is computing. The scheduler's own state machine handles the next job's
+// load meanwhile; at most one job is in each stage.
+logic        c_valid;           // a job is in the compute stage
+logic        c_finished;        // its compute has ended (waiting for the write-back engine)
+logic        c_sparse, c_wb, c_acc, c_relu;
+logic [31:0] c_dst, c_strideC;
+logic [7:0]  c_bpe;
+logic        handoff;           // this cycle: the loaded job enters the compute stage
+logic        c_done_now;        // the compute-stage job's subsystem reports done
 logic [5:0]  wb_idx;
 logic        wb_active;
 logic [31:0] wb_addr;
@@ -222,7 +234,10 @@ dense_subsystem_wrapper #(
     .clk (clk),
     .rst (rst),
 
-    .start      (dense_start),
+        .start      (dense_start),
+    .go         (dense_go),
+    .load_ready (dense_load_ready),
+    .loaded     (dense_loaded),
     .descriptor (descriptor_reg),
 
     .dense_done (dense_done),
@@ -269,7 +284,10 @@ sparse_subsystem_wrapper #(
     .clk (clk),
     .rst (rst),
 
-    .start      (sparse_start),
+        .start      (sparse_start),
+    .go         (sparse_go),
+    .load_ready (sparse_load_ready),
+    .loaded     (sparse_loaded),
     .descriptor (descriptor_reg),
 
     .sparse_done (sparse_done),
@@ -382,7 +400,7 @@ assign result_read_data = (wb_busy ? wb_sparse : job_is_sparse)
 
 // element (row, col) goes to dst_addr + row*strideC + col*bytes_per_element
 assign wb_active = wb_busy;
-assign wb_busy_o = wb_busy;
+assign wb_busy_o = wb_busy || c_valid;   // background work: a compute or a write-back
 assign wb_addr   = wb_dst
                  + ({29'd0, result_read_row} * wb_strideC)
                  + ({29'd0, result_read_col} * {24'd0, wb_bpe});
@@ -390,7 +408,7 @@ assign wb_addr   = wb_dst
 // cycle). The read port is the CPU's; the CPU is stalled while a job runs, so
 // the write-back can borrow it. Sums wrap at 32 bits.
 assign wb_needed       = descriptor_reg.flags[FLAG_WRITEBACK] || descriptor_reg.flags[FLAG_ACCUMULATE]
-                       || descriptor_reg.flags[FLAG_RELU_ENABLE];
+                       || descriptor_reg.flags[FLAG_RELU_ENABLE];      // of the job being loaded
 assign shm_rd_addr_int = wb_active ? wb_addr : shm_cpu_rd_addr;
 assign shm_cpu_rd_data = shm_rd_data_int;
 logic [31:0] wb_sum;
@@ -418,9 +436,37 @@ assign dense_wb_en  = wb_active && !wb_sparse;
 assign sparse_wb_en = wb_active &&  wb_sparse;
 `endif
 
-// The job waits in SCHED_WRITEBACK only until the engine is free (it is
-// almost always free: a job lasts far longer than a 64-cycle write-back).
-assign wb_launch = (current_state == SCHED_WRITEBACK) && !wb_busy;
+// ---- compute stage ----------------------------------------------------
+assign handoff    = (current_state == SCHED_HANDOFF) && !c_valid;
+assign dense_go   = handoff && !job_is_sparse;
+assign sparse_go  = handoff &&  job_is_sparse;
+assign c_done_now = c_valid && !c_finished && (c_sparse ? sparse_done : dense_done);
+wire   c_end      = c_finished || c_done_now;           // compute over
+// A finished job launches its write-back as soon as the engine is free (it
+// is almost always free: a compute lasts far longer than 64 cycles).
+assign wb_launch  = c_valid && c_end && c_wb && !wb_busy;
+wire   c_leave    = c_valid && c_end && (!c_wb || !wb_busy);
+
+always_ff @(posedge clk) begin
+    if (rst) begin
+        c_valid <= 1'b0; c_finished <= 1'b0; c_sparse <= 1'b0; c_wb <= 1'b0; c_acc <= 1'b0; c_relu <= 1'b0;
+        c_dst <= '0; c_strideC <= '0; c_bpe <= '0;
+    end else begin
+        if (c_done_now) c_finished <= 1'b1;
+        if (c_leave) begin c_valid <= 1'b0; c_finished <= 1'b0; end
+        if (handoff) begin
+            c_valid    <= 1'b1;
+            c_finished <= 1'b0;
+            c_sparse   <= job_is_sparse;
+            c_wb       <= wb_needed;
+            c_acc      <= descriptor_reg.flags[FLAG_ACCUMULATE];
+            c_relu     <= descriptor_reg.flags[FLAG_RELU_ENABLE];
+            c_dst      <= descriptor_reg.dst_addr;
+            c_strideC  <= 32'(descriptor_reg.strideC);
+            c_bpe      <= 8'(descriptor_reg.bytes_per_element);
+        end
+    end
+end
 
 always_ff @(posedge clk) begin
     if (rst) begin
@@ -429,12 +475,12 @@ always_ff @(posedge clk) begin
     end else if (wb_launch) begin
         wb_busy    <= 1'b1;
         wb_idx     <= 6'd0;
-        wb_dst     <= descriptor_reg.dst_addr;
-        wb_strideC <= 32'(descriptor_reg.strideC);
-        wb_bpe     <= 8'(descriptor_reg.bytes_per_element);
-        wb_acc     <= descriptor_reg.flags[FLAG_ACCUMULATE];
-        wb_relu    <= descriptor_reg.flags[FLAG_RELU_ENABLE];
-        wb_sparse  <= job_is_sparse;
+                wb_dst     <= c_dst;
+        wb_strideC <= c_strideC;
+        wb_bpe     <= c_bpe;
+        wb_acc     <= c_acc;
+        wb_relu    <= c_relu;
+        wb_sparse  <= c_sparse;
     end else if (wb_busy) begin
         wb_idx <= wb_idx + 6'd1;
         if (wb_idx == 6'd63) wb_busy <= 1'b0;
@@ -450,32 +496,57 @@ function automatic logic ranges_overlap(input logic [31:0] a_lo, input logic [31
     ranges_overlap = (a_lo < b_lo + b_len) && (b_lo < a_lo + a_len);
 endfunction
 wire [31:0] wb_len = 32'd8 * wb_strideC;
+wire [31:0] c_len  = 32'd8 * c_strideC;
 
 // A job retires when its results are visible: at the end of its write-back,
 // or at completion if it writes nothing back. The two cannot coincide: a
 // write-back lasts 64 cycles and the shortest job well over 300.
 assign job_retired = (wb_busy && wb_idx == 6'd63)
-                  || (current_state == SCHED_COMPLETE && !wb_needed);
+                  || (c_valid && c_end && !c_wb && c_leave);
 
-// The write-back reads the result arrays, so the next job's compute must not
-// overwrite them until the write-back ends. It cannot today: a job's first
-// result is produced after its descriptor fetch and DMA (over 100 cycles),
-// while the write-back takes 64. Checked here in simulation.
+// 2:4 result writes, seen from here for the check above
+// synthesis translate_off
+wire       sparse_res_we  = (u_sparse_subsystem.u_sparse_datapath.u_sparse_compute_8x8.state
+                             == u_sparse_subsystem.u_sparse_datapath.u_sparse_compute_8x8.FINAL)
+                         || ((u_sparse_subsystem.u_sparse_datapath.u_sparse_compute_8x8.state
+                             == u_sparse_subsystem.u_sparse_datapath.u_sparse_compute_8x8.CLR)
+                             && u_sparse_subsystem.u_sparse_datapath.u_sparse_compute_8x8.have_prev);
+wire [5:0] sparse_res_idx = {u_sparse_subsystem.u_sparse_datapath.u_sparse_compute_8x8.prev_row,
+                             u_sparse_subsystem.u_sparse_datapath.u_sparse_compute_8x8.prev_col};
+// synthesis translate_on
+// The write-back reads the live result arrays while the next job of the same
+// kind may already be computing into them. Both go in row-major order; the
+// write-back reads one element per cycle from the cycle after launch, and the
+// compute writes element i no earlier than about 5*i cycles after it starts
+// (which is after the launch), so the write-back is always ahead. Checked
+// here in simulation: a result written to an index the write-back has not
+// read yet is an error.
 // synthesis translate_off
 always_ff @(posedge clk) if (!rst) begin
-        if (wb_busy && debug_dense_result_valid)
-        $error("scheduler_engine: dense result written while write-back reads it");
-    if (wb_busy && wb_idx == 6'd63 && current_state == SCHED_COMPLETE && !wb_needed)
+    if (wb_busy && !wb_sparse && debug_dense_result_valid
+        && {debug_dense_result_row[2:0], debug_dense_result_col[2:0]} > wb_idx)
+        $error("scheduler_engine: dense result %0d overwritten before write-back read it", 
+               {debug_dense_result_row[2:0], debug_dense_result_col[2:0]});
+    if (wb_busy && wb_sparse && sparse_res_we && sparse_res_idx > wb_idx)
+        $error("scheduler_engine: 2:4 result %0d overwritten before write-back read it", sparse_res_idx);
+    if ((wb_busy && wb_idx == 6'd63) && (c_valid && c_end && !c_wb && c_leave))
         $error("scheduler_engine: two jobs retired in one cycle");
 end
 // synthesis translate_on
 `ifdef NO_WB_RAW_GUARD
 assign wb_raw_hazard = 1'b0;     // negative control: next job may read stale data
 `else
-assign wb_raw_hazard = wb_busy && (
+// A pending result is one the compute-stage job will write back, or one the
+// write-back engine is still writing.
+wire src_hits_wb = wb_busy && (
        ranges_overlap(descriptor_in.srcA_addr, 32'd8 * 32'(descriptor_in.strideA), wb_dst, wb_len)
     || ranges_overlap(descriptor_in.srcB_addr, 32'd8 * 32'(descriptor_in.strideB), wb_dst, wb_len)
     || (descriptor_in.flags[0] && ranges_overlap(descriptor_in.metadata_addr, 32'd64, wb_dst, wb_len)));
+wire src_hits_c = c_valid && c_wb && (
+       ranges_overlap(descriptor_in.srcA_addr, 32'd8 * 32'(descriptor_in.strideA), c_dst, c_len)
+    || ranges_overlap(descriptor_in.srcB_addr, 32'd8 * 32'(descriptor_in.strideB), c_dst, c_len)
+    || (descriptor_in.flags[0] && ranges_overlap(descriptor_in.metadata_addr, 32'd64, c_dst, c_len)));
+assign wb_raw_hazard = src_hits_wb || src_hits_c;
 `endif
 
 //----------------------------------------------------------
@@ -584,7 +655,7 @@ begin
 
                 SCHED_SELECT:
         begin
-            if (!wb_raw_hazard)
+                        if (!wb_raw_hazard && (job_is_sparse ? sparse_load_ready : dense_load_ready))
                 next_state = SCHED_START;
 
         end
@@ -610,28 +681,20 @@ begin
             if (active_scheduler == SCHEDULER_DENSE)
             begin
 
-            if (dense_error)
+                        if (dense_error)
                 next_state = SCHED_ERROR;
-
-            else if (dense_done && wb_needed)
-                next_state = SCHED_WRITEBACK;
-
-            else if (dense_done)
-                next_state = SCHED_COMPLETE;
+            else if (dense_loaded)
+                next_state = SCHED_HANDOFF;
 
         end
 
             else
         begin
 
-            if (sparse_error)
+                        if (sparse_error)
                 next_state = SCHED_ERROR;
-
-            else if (sparse_done && wb_needed)
-                next_state = SCHED_WRITEBACK;
-
-            else if (sparse_done)
-                next_state = SCHED_COMPLETE;
+            else if (sparse_loaded)
+                next_state = SCHED_HANDOFF;
 
         end
 
@@ -641,9 +704,9 @@ begin
         // Write the 64 results back to memory
         //--------------------------------------------------
 
-                SCHED_WRITEBACK:
+                SCHED_HANDOFF:
         begin
-            if (wb_launch)
+                        if (handoff)
                 next_state = SCHED_COMPLETE;
         end
 
@@ -753,7 +816,7 @@ begin
 
         end
 
-        SCHED_WRITEBACK:
+        SCHED_HANDOFF:
         begin
 
             scheduler_busy = 1'b1;
