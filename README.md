@@ -6,8 +6,10 @@ A descriptor-driven matrix accelerator in SystemVerilog with two compute
 paths behind one interface: **dense 8×8** and **2:4 structured-sparse 8×8**.
 A descriptor (source/destination addresses, dimensions, strides, flags) is
 written into descriptor memory; one `run` pulse fetches it, moves the operands
-with the accelerator's own DMA engine, computes, and signals `all_done`.
-Results are read one element at a time through an indexed read port.
+with the accelerator's own DMA engine, computes, and signals `all_done` once the
+results are in memory. One further `run` can be queued while a job runs, and a
+job's write-back overlaps the next job's descriptor fetch and DMA (`accel_idle`,
+`accel_full`). Results are read one element at a time through an indexed read port.
 
 This is the accelerator on its own. In
 [NeuroCore](https://github.com/SandyGowda-op/neurocore) it is driven by a
@@ -56,8 +58,8 @@ positions are kept (6 codes for the 6 possible pairs).
 
 ## Results
 
-`sh scripts/run_all.sh`, clean checkout; passes on Icarus Verilog 12.0 and 14.0 (devel). All 23 pass in
-about 5 s:
+`sh scripts/run_all.sh`, clean checkout; passes on Icarus Verilog 12.0 and 14.0 (devel). All 25 pass in
+about 11 s:
 
 | Testbench | What it checks |
 |---|---|
@@ -72,6 +74,7 @@ about 5 s:
 | `writeback_tb` (5 seeds + negative control) | `FLAG_WRITEBACK`: result written to `dst_addr`, then consumed by the next descriptor as its B operand (layer chaining), dense and sparse |
 | `accumulate_tb` (5 seeds + negative control) | `FLAG_ACCUMULATE`: an 8×32 × 32×8 product as 4 K-tiles (dense, 2:4, dense, 2:4) adding into one `dst` with a random 32-bit bias; running sum checked after every tile; no extra cycles over write-back (570 vs 570) |
 | `relu_tb` (5 seeds + negative control) | `FLAG_RELU_ENABLE`: `dst = max(C, 0)` for dense and 2:4 jobs; a bias + 4-tile layer with ReLU on the last tile only (no early clamp); `FMAC_READ` stays raw; no extra cycles |
+| `overlap_tb` (5 seeds + negative control) | job queue + background write-back: pairs of jobs issued back to back, dense and 2:4. A chained pair (2nd job reads the 1st's output), a "tail" pair (2nd job's first operand row is the last row the 1st writes back: read stale without the guard, so `-DNO_WB_RAW_GUARD` must fail), and an independent pair (no stall; fewer cycles than two single jobs); `accel_full` while queued, one `all_done` per job |
 | `profile_tb` (+ 2 negative controls) | where a job's cycles go (fetch, DMA, compute, write-back); passes if the DMA moves a 64-bit beat in under 2 cycles and the compute start-up is at most 8 cycles; `-DSPAD_SERIAL_WRITE` and `-DSPARSE_READBACK` must fail |
 | `multijob_tb` (×2) | 32 and 64 different descriptors, each addressing a different memory window |
 
@@ -99,6 +102,14 @@ dispatch, 94 DMA, 4 start-up, 581 compute, 64 write-back, 1; 2:4 504 = 27, 86 DM
 Whole jobs went from 826 / 610 cycles to 706 / 440, and the 2:4 speedup per job
 from 1.35× to 1.60×.
 
+Jobs back to back (`overlap_tb`): a job issued while another runs waits in a
+one-entry queue and starts as soon as the first job's compute is done; the
+first job's write-back (parameters latched, so the next descriptor can load)
+runs meanwhile. A second independent job adds 709 cycles (dense) or 442 (2:4)
+instead of 771 / 504: 62 of the 64 write-back cycles are hidden. If the second
+job reads memory the write-back is still writing, it waits before its DMA
+(37 cycles in the tests). Cost: +2,510 µm² (+1.1%) in synthesis.
+
 `verification/stale/` holds older unit testbenches written against earlier
 versions of the RTL; they fail identically before and after recent changes,
 so they are kept out of the regression (see `STALE.md`).
@@ -108,11 +119,18 @@ so they are kept out of the regression (see `STALE.md`).
 - One 8×8 tile per descriptor; larger K runs as several descriptors with
   `FLAG_ACCUMULATE` (sums in memory, 32-bit, wrap).
 - Write-back (flags bit 6) stores the low 32 bits of each result into the
-  shared data memory; it costs 63 cycles per job.
+  shared data memory; it takes 64 cycles, hidden behind the next job if one is
+  queued. Only one write-back runs at a time, and the result registers are not
+  double-buffered, so the next job's compute must not start before the
+  write-back ends; with today's fetch + DMA times it can't (checked by an
+  assertion in simulation).
+- Queue depth is one. A `run` while a job is already queued is dropped (an
+  assertion reports it); the host must wait for `accel_full` to clear. Software
+  must not change a queued job's descriptor before it has been fetched.
 - `main_memory_model.sv` (the shared data memory) is a behavioural simulation
   model. It is black-boxed in synthesis.
 - The shared-memory CPU port has no arbitration of its own; the host must not
-  use it while a job runs. It is tested from the CPU repo, not here.
+  use it until `accel_idle`. It is tested from the CPU repo, not here.
 - The sparse path trusts the descriptor and metadata (no 2:4 validation).
 - The dense MAC counter is cumulative across jobs.
 

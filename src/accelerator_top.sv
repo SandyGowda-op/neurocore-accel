@@ -66,8 +66,10 @@ module accelerator_top #(
 
     input  logic run,
     input  logic [DESC_INDEX_WIDTH-1:0] job_index_in,
-    output logic all_done,
+        output logic all_done,          // one pulse per job, once its results are in memory
     output logic any_error,
+    output logic accel_idle,        // no job running, none queued, no write-back in flight
+    output logic accel_full,        // a job is queued: a further run would be lost
 
     //==========================================================================
     // CPU Preload Interface (Descriptor Memory)
@@ -193,8 +195,10 @@ module accelerator_top #(
     scheduler_mode_t           controller_scheduler_mode;
     descriptor_t               controller_descriptor_out;
 
-    logic scheduler_busy_w;
+        logic scheduler_busy_w;
     logic scheduler_done_w;
+    logic wb_busy_w;
+    logic job_retired_w;
     logic scheduler_error_w;
 
     job_status_t job_status_w;
@@ -222,7 +226,7 @@ module accelerator_top #(
 
         .scheduler_busy (scheduler_busy_w),
         .scheduler_done (scheduler_done_w),
-        .scheduler_error(scheduler_error_w),
+                .scheduler_error (scheduler_error_w),
 
         .job_status (job_status_w),
 
@@ -249,6 +253,8 @@ module accelerator_top #(
         .scheduler_busy  (scheduler_busy_w),
         .scheduler_done  (scheduler_done_w),
         .scheduler_error (scheduler_error_w),
+        .wb_busy_o       (wb_busy_w),
+        .job_retired     (job_retired_w),
 
         .debug_dense_result_valid (debug_dense_result_valid),
         .debug_dense_result_row   (debug_dense_result_row),
@@ -309,20 +315,47 @@ module accelerator_top #(
 
     end
 
-    always_ff @(posedge clk) begin
+        // Depth-1 job queue. A `run` that arrives while a job is in flight is held
+    // here and launched as soon as the sequencer returns to TOP_IDLE. The CPU
+    // stalls a further FMAC_START while accel_full is set.
+    logic                        pending_valid;
+    logic [DESC_INDEX_WIDTH-1:0] pending_index;
+    wire launch     = (top_state == TOP_IDLE) && (pending_valid || run);
+    wire run_queued = run && !((top_state == TOP_IDLE) && !pending_valid);
 
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            pending_valid <= 1'b0;
+            pending_index <= '0;
+        end else if (run_queued) begin
+            pending_valid <= 1'b1;
+            pending_index <= job_index_in;
+        end else if (launch && pending_valid) begin
+            pending_valid <= 1'b0;
+        end
+    end
+
+    always_ff @(posedge clk) begin
         if (rst)
             job_index <= '0;
-        else if (top_state == TOP_IDLE && run)
-            job_index <= job_index_in;
-
+        else if (launch)
+            job_index <= pending_valid ? pending_index : job_index_in;
     end
+
+    assign accel_full = pending_valid;
+    assign accel_idle = (top_state == TOP_IDLE) && !pending_valid && !wb_busy_w;
+
+    // synthesis translate_off
+    always_ff @(posedge clk)
+        if (!rst && run && pending_valid)
+            $error("accelerator_top: run while a job is already queued (job %0d lost)", job_index_in);
+    // synthesis translate_on
 
     always_ff @(posedge clk) begin
 
         if (rst)
             any_error_reg <= 1'b0;
-        else if (top_state == TOP_IDLE && run)
+                else if (run && accel_idle)       // error flag covers jobs since the last idle start
             any_error_reg <= 1'b0;
         else if (top_state == TOP_WAIT_JOB && controller_error)
             any_error_reg <= 1'b1;
@@ -335,8 +368,8 @@ module accelerator_top #(
 
         case (top_state)
 
-            TOP_IDLE:
-                if (run)
+                        TOP_IDLE:
+                if (launch)
                     top_next = TOP_FETCH;
 
             TOP_FETCH:
@@ -361,7 +394,7 @@ module accelerator_top #(
     end
 
     assign dfu_start = (top_state == TOP_FETCH);
-    assign all_done  = (top_state == TOP_DONE);
+            assign all_done  = job_retired_w || (top_state == TOP_WAIT_JOB && controller_error);
     assign desc_fetch_busy = (top_state == TOP_FETCH) || (top_state == TOP_WAIT_FETCH);
     assign any_error = any_error_reg;
 

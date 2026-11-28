@@ -48,7 +48,9 @@ module scheduler_engine
 
     output logic scheduler_done,
 
-    output logic scheduler_error,
+        output logic scheduler_error,
+        output logic wb_busy_o,         // background write-back of the previous job still running
+    output logic job_retired,       // one pulse per job once its results are in memory
 
     //----------------------------------------------------------
     // Dense Result Observation (pass-through)
@@ -177,6 +179,17 @@ assign sparse_error = 1'b0;
 //----------------------------------------------------------
 
 logic        job_is_sparse;     // set once per job at SCHED_SELECT (see below)
+// Background write-back: a job launches its write-back and completes; the
+// write-back then runs while the next job fetches its descriptor and loads its
+// operands. Its parameters are latched at launch, so the next job's
+// descriptor can replace descriptor_reg meanwhile.
+logic        wb_busy;           // write-back engine running
+logic        wb_launch;         // this cycle: start the current job's write-back
+logic [31:0] wb_dst;
+logic [31:0] wb_strideC;
+logic [7:0]  wb_bpe;
+logic        wb_acc, wb_relu, wb_sparse;
+logic        wb_raw_hazard;     // next job would read what the write-back is still writing
 logic [5:0]  wb_idx;
 logic        wb_active;
 logic [31:0] wb_addr;
@@ -345,7 +358,7 @@ end
 // While writing results back, the internal write-back counter selects the
 // element; otherwise the CPU's FMAC_READ index does. The CPU cannot be reading
 // then: all_done (and so accel_done_reg) only rises after write-back ends.
-wire [5:0] rd_index        = (current_state == SCHED_WRITEBACK) ? wb_idx : result_read_index;
+wire [5:0] rd_index        = wb_busy ? wb_idx : result_read_index;
 wire [2:0] result_read_row = rd_index[5:3];
 wire [2:0] result_read_col = rd_index[2:0];
 
@@ -363,15 +376,16 @@ wire signed [63:0] sparse_elem =
 wire signed [63:0] sparse_elem = debug_sparse_result[result_read_row][result_read_col];
 `endif
 
-assign result_read_data = job_is_sparse
+assign result_read_data = (wb_busy ? wb_sparse : job_is_sparse)
     ? sparse_elem
     : dense_result_buf[result_read_row][result_read_col];
 
 // element (row, col) goes to dst_addr + row*strideC + col*bytes_per_element
-assign wb_active = (current_state == SCHED_WRITEBACK);
-assign wb_addr   = descriptor_reg.dst_addr
-                 + ({29'd0, result_read_row} * descriptor_reg.strideC)
-                 + ({29'd0, result_read_col} * {24'd0, descriptor_reg.bytes_per_element});
+assign wb_active = wb_busy;
+assign wb_busy_o = wb_busy;
+assign wb_addr   = wb_dst
+                 + ({29'd0, result_read_row} * wb_strideC)
+                 + ({29'd0, result_read_col} * {24'd0, wb_bpe});
 // FLAG_ACCUMULATE: dst += C (read old dst word, add, write back in the same
 // cycle). The read port is the CPU's; the CPU is stalled while a job runs, so
 // the write-back can borrow it. Sums wrap at 32 bits.
@@ -384,15 +398,15 @@ logic [31:0] wb_sum;
 // negative control: accumulate behaves like plain write-back
 assign wb_sum    = result_read_data[31:0];
 `else
-assign wb_sum    = descriptor_reg.flags[FLAG_ACCUMULATE] ? (shm_rd_data_int + result_read_data[31:0])
-                                                         : result_read_data[31:0];
+assign wb_sum    = wb_acc ? (shm_rd_data_int + result_read_data[31:0])
+                          : result_read_data[31:0];
 `endif
 // FLAG_RELU_ENABLE: clamp the stored value (after accumulation) at 0.
 // For a K-split layer, set it on the last tile only.
 `ifdef NO_RELU
 assign wb_data   = wb_sum;
 `else
-assign wb_data   = (descriptor_reg.flags[FLAG_RELU_ENABLE] && wb_sum[31]) ? 32'd0 : wb_sum;
+assign wb_data   = (wb_relu && wb_sum[31]) ? 32'd0 : wb_sum;
 `endif
 
 `ifdef NO_WRITEBACK
@@ -400,16 +414,69 @@ assign wb_data   = (descriptor_reg.flags[FLAG_RELU_ENABLE] && wb_sum[31]) ? 32'd
 assign dense_wb_en  = 1'b0;
 assign sparse_wb_en = 1'b0;
 `else
-assign dense_wb_en  = wb_active && !job_is_sparse;
-assign sparse_wb_en = wb_active &&  job_is_sparse;
+assign dense_wb_en  = wb_active && !wb_sparse;
+assign sparse_wb_en = wb_active &&  wb_sparse;
 `endif
 
+// The job waits in SCHED_WRITEBACK only until the engine is free (it is
+// almost always free: a job lasts far longer than a 64-cycle write-back).
+assign wb_launch = (current_state == SCHED_WRITEBACK) && !wb_busy;
+
 always_ff @(posedge clk) begin
-    if (rst || current_state != SCHED_WRITEBACK)
-        wb_idx <= 6'd0;
-    else
+    if (rst) begin
+        wb_busy <= 1'b0; wb_idx <= 6'd0;
+        wb_dst <= '0; wb_strideC <= '0; wb_bpe <= '0; wb_acc <= 1'b0; wb_relu <= 1'b0; wb_sparse <= 1'b0;
+    end else if (wb_launch) begin
+        wb_busy    <= 1'b1;
+        wb_idx     <= 6'd0;
+        wb_dst     <= descriptor_reg.dst_addr;
+        wb_strideC <= 32'(descriptor_reg.strideC);
+        wb_bpe     <= 8'(descriptor_reg.bytes_per_element);
+        wb_acc     <= descriptor_reg.flags[FLAG_ACCUMULATE];
+        wb_relu    <= descriptor_reg.flags[FLAG_RELU_ENABLE];
+        wb_sparse  <= job_is_sparse;
+    end else if (wb_busy) begin
         wb_idx <= wb_idx + 6'd1;
+        if (wb_idx == 6'd63) wb_busy <= 1'b0;
+    end
 end
+
+// Read-after-write guard: the next job must not start loading operands from
+// memory that the previous job's write-back is still writing (e.g. layer 2
+// reading layer 1's output). Conservative byte ranges: each 8-row operand spans
+// [base, base + 8*stride); metadata 64 B; the write-back target [dst, dst + 8*strideC).
+function automatic logic ranges_overlap(input logic [31:0] a_lo, input logic [31:0] a_len,
+                                        input logic [31:0] b_lo, input logic [31:0] b_len);
+    ranges_overlap = (a_lo < b_lo + b_len) && (b_lo < a_lo + a_len);
+endfunction
+wire [31:0] wb_len = 32'd8 * wb_strideC;
+
+// A job retires when its results are visible: at the end of its write-back,
+// or at completion if it writes nothing back. The two cannot coincide: a
+// write-back lasts 64 cycles and the shortest job well over 300.
+assign job_retired = (wb_busy && wb_idx == 6'd63)
+                  || (current_state == SCHED_COMPLETE && !wb_needed);
+
+// The write-back reads the result arrays, so the next job's compute must not
+// overwrite them until the write-back ends. It cannot today: a job's first
+// result is produced after its descriptor fetch and DMA (over 100 cycles),
+// while the write-back takes 64. Checked here in simulation.
+// synthesis translate_off
+always_ff @(posedge clk) if (!rst) begin
+        if (wb_busy && debug_dense_result_valid)
+        $error("scheduler_engine: dense result written while write-back reads it");
+    if (wb_busy && wb_idx == 6'd63 && current_state == SCHED_COMPLETE && !wb_needed)
+        $error("scheduler_engine: two jobs retired in one cycle");
+end
+// synthesis translate_on
+`ifdef NO_WB_RAW_GUARD
+assign wb_raw_hazard = 1'b0;     // negative control: next job may read stale data
+`else
+assign wb_raw_hazard = wb_busy && (
+       ranges_overlap(descriptor_in.srcA_addr, 32'd8 * 32'(descriptor_in.strideA), wb_dst, wb_len)
+    || ranges_overlap(descriptor_in.srcB_addr, 32'd8 * 32'(descriptor_in.strideB), wb_dst, wb_len)
+    || (descriptor_in.flags[0] && ranges_overlap(descriptor_in.metadata_addr, 32'd64, wb_dst, wb_len)));
+`endif
 
 //----------------------------------------------------------
 // State Register
@@ -515,10 +582,10 @@ begin
         // Select Dense/Sparse Scheduler
         //--------------------------------------------------
 
-        SCHED_SELECT:
+                SCHED_SELECT:
         begin
-
-            next_state = SCHED_START;
+            if (!wb_raw_hazard)
+                next_state = SCHED_START;
 
         end
 
@@ -574,12 +641,10 @@ begin
         // Write the 64 results back to memory
         //--------------------------------------------------
 
-        SCHED_WRITEBACK:
+                SCHED_WRITEBACK:
         begin
-
-            if (wb_idx == 6'd63)
+            if (wb_launch)
                 next_state = SCHED_COMPLETE;
-
         end
 
         //--------------------------------------------------
