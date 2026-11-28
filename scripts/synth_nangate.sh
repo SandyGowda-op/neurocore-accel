@@ -2,6 +2,10 @@
 # Post-synthesis area + timing for one top module, Nangate45 typical corner.
 # usage: sh scripts/synth_nangate.sh [top] [clock_period_ns]
 #   LIB=<path to .lib>   (default: ~/eda_libs/NangateOpenCellLibrary_typical.lib)
+#   BUFFER=1             let ABC buffer and resize gates for their load (it is given a driving cell
+#                        and an output load). Without it (default 0, as in all earlier runs) gates are
+#                        chosen for their logic function only, so a net with thousands of loads sits
+#                        on one small gate and the whole-design slack mostly measures that net.
 #   SRAM_BB=0            synthesise descriptor memory as flip-flops (default 1: treat it as an
 #                        SRAM macro / black box, as a real chip would; as flip-flops its huge
 #                        read mux dominates area and gives meaningless high-fanout timing)
@@ -13,6 +17,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOP=${1:-accelerator_top}; PERIOD=${2:-10}
 LIB=${LIB:-$HOME/eda_libs/NangateOpenCellLibrary_typical.lib}
 SRAM_BB=${SRAM_BB:-1}
+BUFFER=${BUFFER:-0}
 OUT="$ROOT/results/synth/$TOP"; mkdir -p "$OUT"
 [ -f "$LIB" ] || { echo "liberty file not found: $LIB (set LIB=...)"; exit 1; }
 exec 3>&1 > "$OUT/run.log" 2>&1     # everything below goes to run.log; fd 3 = terminal
@@ -58,6 +63,11 @@ fi
 PKGS=$(find "$ROOT/src" -name '*_pkg.sv' | sort)
 REST=$(find "$ROOT/src" \( -name '*.sv' -o -name '*.v' \) ! -name '*_pkg.sv' $EXCL | sort)
 
+ABC_CONSTR=""
+if [ "$BUFFER" = 1 ]; then
+  printf 'set_driving_cell BUF_X4\nset_load 3.0\n' > "$OUT/abc.constr"
+  ABC_CONSTR="-constr $OUT/abc.constr"
+fi
 cat > "$OUT/synth.ys" <<EOF
 plugin -i slang
 read_slang --top $TOP -D SYNTHESIS $SYN_DEFS --keep-hierarchy $(echo $PKGS $REST) $OUT/bb.sv
@@ -65,7 +75,7 @@ hierarchy -check -top $TOP
 synth -top $TOP
 delete t:\$print
 dfflibmap -liberty $LIB
-abc -liberty $LIB -D $(( PERIOD * 1000 ))
+abc -liberty $LIB $ABC_CONSTR -D $(( PERIOD * 1000 ))
 opt_clean -purge
 tee -o $OUT/area.rpt stat -liberty $LIB -top $TOP
 write_verilog -noattr $OUT/netlist.v
@@ -97,7 +107,7 @@ fi
 
 # short summary to the terminal
 exec 1>&3 2>&3
-echo "==== $TOP  (Nangate45 typical, ${PERIOD} ns, descriptor memory as SRAM black box: $SRAM_BB) ===="
+echo "==== $TOP  (Nangate45 typical, ${PERIOD} ns, descriptor memory as SRAM black box: $SRAM_BB, load buffering: $BUFFER) ===="
 grep "Chip area for top" "$OUT/area.rpt" || true
 echo "conflicting-driver warnings: $(grep -c 'conflicting drivers' "$OUT/yosys.log")"
 grep -i -E "worst slack|^Error" "$OUT/sta.log" 2>/dev/null || echo "no STA result -- see $OUT/sta.log"
