@@ -38,8 +38,11 @@ module scratchpad_bank #(
     input  logic                    compute_en,
     input  logic                    compute_we,
     input  logic [ADDR_WIDTH-1:0]   compute_addr,
-    input  logic [DATA_WIDTH-1:0]   compute_wdata,
-    output logic [DATA_WIDTH-1:0]   compute_rdata
+        input  logic [DATA_WIDTH-1:0]   compute_wdata,
+    output logic [DATA_WIDTH-1:0]   compute_rdata,
+    // -DWIDE_MAC: the 8 words of the aligned row holding compute_addr, same
+    // latency as compute_rdata (word j at [DATA_WIDTH*j +: DATA_WIDTH]); else 0
+    output logic [8*DATA_WIDTH-1:0] compute_rdata_wide
 
 );
 
@@ -130,6 +133,26 @@ end
     always @(posedge clk)
         if (!rst && dma_en && dma_we && dma_is_pair && dma_odd)
             $display("[%0t] scratchpad_bank: pair write to odd address %0d (must be even)", $time, dma_addr);
+`endif
+
+`ifdef WIDE_MAC
+    logic [8*DATA_WIDTH-1:0] wide_stage1, wide_stage2;
+    wire  [ADDR_WIDTH-1:0]   row_idx = cmp_idx & ~ADDR_WIDTH'(3);      // 4 even + 4 odd words
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            wide_stage1 <= '0; wide_stage2 <= '0;
+        end else begin
+            wide_stage2 <= wide_stage1;
+            if (compute_en)
+                for (int t = 0; t < 4; t++) begin
+                    wide_stage1[DATA_WIDTH*(2*t)   +: DATA_WIDTH] <= mem_e[row_idx + t];
+                    wide_stage1[DATA_WIDTH*(2*t+1) +: DATA_WIDTH] <= mem_o[row_idx + t];
+                end
+        end
+    end
+    assign compute_rdata_wide = wide_stage2;
+`else
+    assign compute_rdata_wide = '0;
 `endif
 
 assign dma_rdata     = dma_rdata_stage2;

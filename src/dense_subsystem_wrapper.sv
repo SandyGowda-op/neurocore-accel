@@ -243,7 +243,8 @@ logic signed [63:0]           compute_result_data;
     logic [DATA_WIDTH-1:0]        compute_spad_a_rdata;
 
     logic                         compute_spad_b_en;
-    logic [BANK_AW-1:0]           compute_spad_b_addr;
+        logic [BANK_AW-1:0]           compute_spad_b_addr;
+    logic [8*DATA_WIDTH-1:0]      compute_spad_b_wide;          // -DWIDE_MAC: B row for 8 lanes
     logic [DATA_WIDTH-1:0]        compute_spad_b_rdata;
 
     logic [31:0] compute_cycle_count;
@@ -316,7 +317,11 @@ logic [31:0] compute_output_count;
 //
 //==========================================================================
 
+`ifdef WIDE_MAC
+compute_controller_wide #(              // 8 MAC lanes (-DWIDE_MAC)
+`else
 compute_controller_pipelined #(
+`endif
     .DATA_WIDTH (DATA_WIDTH),
     .ACC_WIDTH  (64),
         .ADDR_WIDTH (BANK_AW)
@@ -363,6 +368,9 @@ compute_controller_pipelined #(
     .spad_b_en    (compute_spad_b_en),
     .spad_b_addr  (compute_spad_b_addr),
     .spad_b_rdata (compute_spad_b_rdata),
+`ifdef WIDE_MAC
+    .spad_b_wide_rdata (compute_spad_b_wide),
+`endif
 
     //------------------------------------------------------
     // Result
@@ -608,7 +616,8 @@ compute_controller_pipelined #(
         .compute_we    (1'b0),
         .compute_addr  (compute_spad_b_addr),
         .compute_wdata ('0),
-        .compute_rdata (compute_spad_b_rdata)
+                .compute_rdata (compute_spad_b_rdata),
+        .compute_rdata_wide (compute_spad_b_wide)
     );
 
     //==========================================================================

@@ -437,7 +437,16 @@ assign sparse_wb_en = wb_active &&  wb_sparse;
 `endif
 
 // ---- compute stage ----------------------------------------------------
-assign handoff    = (current_state == SCHED_HANDOFF) && !c_valid;
+`ifdef WIDE_MAC
+// The 8-lane 2:4 engine stores a row of 8 results every 5 cycles, faster than
+// the write-back reads them (1 per cycle), so a 2:4 compute must not start
+// while a 2:4 write-back is still reading. (The dense engine sends 8 results
+// per 9+ cycles, slower than the write-back, which starts first.)
+wire wide_wb_block = job_is_sparse && wb_busy && wb_sparse;
+`else
+wire wide_wb_block = 1'b0;
+`endif
+assign handoff    = (current_state == SCHED_HANDOFF) && !c_valid && !wide_wb_block;
 assign dense_go   = handoff && !job_is_sparse;
 assign sparse_go  = handoff &&  job_is_sparse;
 assign c_done_now = c_valid && !c_finished && (c_sparse ? sparse_done : dense_done);

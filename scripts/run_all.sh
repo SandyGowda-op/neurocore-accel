@@ -77,6 +77,13 @@ check "  neg. control -DNO_WB_RAW_GUARD fails (as it should)" "$r"
 DEFS="-DSINGLE_OPERAND_BUFFER" sh scripts/run_tb.sh overlap_tb >/dev/null 2>&1
 r=$(grep -q "OVERLAP: PASS" results/overlap_tb.log && echo FAIL || echo PASS)
 check "  neg. control -DSINGLE_OPERAND_BUFFER fails (as it should)" "$r"
+
+# 8 MAC lanes per subsystem (-DWIDE_MAC, separate build; default stays 1 lane)
+for tb in accelerator_top_tb writeback_tb accumulate_tb relu_tb overlap_tb; do
+  DEFS="-DWIDE_MAC" sh scripts/run_tb.sh $tb >/dev/null 2>&1
+  r=$(grep -qE "RESEARCH RUN : PASS|: PASS$|RESULT: PASS" results/$tb.log && ! grep -qE "\[FAIL\]|TIMEOUT|error:|overwritten before" results/$tb.log && echo PASS || echo FAIL)
+  check "8 lanes (-DWIDE_MAC): $tb" "$r"
+done
 # job phase profile: DMA throughput (scratchpad takes one 64-bit beat per cycle), and its negative control
 sh scripts/run_tb.sh profile_tb >/dev/null 2>&1
 check "profile_tb: DMA < 2 cycles/beat, start-up <= 8 cycles" "$(grep -q 'PROFILE RESULT: PASS' results/profile_tb.log && echo PASS || echo FAIL)"

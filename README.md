@@ -59,8 +59,8 @@ positions are kept (6 codes for the 6 possible pairs).
 
 ## Results
 
-`sh scripts/run_all.sh`, clean checkout; passes on Icarus Verilog 12.0 and 14.0 (devel). All 26 pass in
-about 17 s:
+`sh scripts/run_all.sh`, clean checkout; passes on Icarus Verilog 12.0 and 14.0 (devel). All 31 pass in
+about 20 s:
 
 | Testbench | What it checks |
 |---|---|
@@ -113,6 +113,17 @@ job's output waits until that output is written back (`-DNO_WB_RAW_GUARD`
 must fail). Cost: 232,321 → 302,656 µm² (+30%) in synthesis, mostly the second
 operand buffers; `-DSINGLE_OPERAND_BUFFER` (one buffer) must fail the overlap
 check.
+
+8 MAC lanes (`-DWIDE_MAC`, a build option; default stays 1 lane): each
+subsystem computes one row of C per pass with 8 lanes (the dense engine reads
+a whole row of B per cycle through a wide port on bank B). Single jobs go
+from 766 / 502 cycles to 269 / 222 (dense / 2:4), but jobs become load-bound:
+back to back, each adds about 116–125 cycles, the spacing of operand loads,
+and a 2:4 job loads almost as many bytes as a dense one. In the CPU repo's NN
+demos the 2:4 advantage drops from about 1.77× to 1.08×. Area +43.5%
+(302,656 → 434,433 µm²). The 8-lane 2:4 engine stores results faster than the
+write-back reads them, so a 2:4 compute waits for any 2:4 write-back in
+flight. The regression runs five testbenches in this build too.
 
 `verification/stale/` holds older unit testbenches written against earlier
 versions of the RTL; they fail identically before and after recent changes,

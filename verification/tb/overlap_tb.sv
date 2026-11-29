@@ -282,7 +282,13 @@ module overlap_tb;
                 if (pair_cycles >= one0 + one2) begin errors++; $display("  [FAIL] %s: no overlap", tag); end
         // double-buffered operands: the 2nd job's fetch + DMA (over 100 cycles)
         // hide behind the 1st job's compute, on top of the write-back
+        `ifdef WIDE_MAC
+        // 8 lanes: compute (42-84 cycles) is shorter than the next load (~116),
+        // so the pair is load-bound and saves less
+        if (one0 + one2 - pair_cycles < 100) begin
+`else
         if (one0 + one2 - pair_cycles < 150) begin
+`endif
             errors++; $display("  [FAIL] %s: pair saves %0d cycles (needs >= 150: operands not double-buffered?)",
                                tag, one0 + one2 - pair_cycles);
         end

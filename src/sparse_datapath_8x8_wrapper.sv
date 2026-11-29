@@ -712,7 +712,11 @@ module sparse_datapath_8x8_wrapper #(
 
     logic [15:0] sparse_mac_count;
 
+`ifdef WIDE_MAC
+    sparse_compute_8x8_wide #(          // 8 MAC lanes (-DWIDE_MAC)
+`else
     sparse_compute_8x8_controller #(
+`endif
 
         .DATA_WIDTH(32),
         .ACC_WIDTH(64)
